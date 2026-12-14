@@ -1,0 +1,173 @@
+import { useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { Lock, ShieldCheck, UserPlus, LogIn } from 'lucide-react';
+import { useAuth } from '../context/AuthContext.jsx';
+
+const AuthPage = () => {
+  const { login, register } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  const [mode, setMode] = useState('login');
+  const [username, setUsername] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState([]);
+  const [submitting, setSubmitting] = useState(false);
+
+  const redirectTarget = location.state?.from || '/';
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setError('');
+    setFieldErrors([]);
+    setSubmitting(true);
+
+    try {
+      if (mode === 'login') {
+        await login(email, password);
+      } else {
+        await register(username, email, password);
+      }
+      navigate(redirectTarget, { replace: true });
+    } catch (err) {
+      const resData = err.response?.data;
+      setError(resData?.message || 'Authentication failed. Please check your details.');
+      setFieldErrors(Array.isArray(resData?.errors) ? resData.errors : []);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="auth-wrapper">
+      <div className="card auth-card">
+        <div style={{ textAlign: 'center', marginBottom: '1.5rem' }}>
+          <div
+            className="brand-mark"
+            style={{ width: '44px', height: '44px', margin: '0 auto 0.9rem', borderRadius: '12px' }}
+          >
+            <ShieldCheck size={22} />
+          </div>
+          <h1 style={{ fontSize: '1.35rem', fontWeight: 700, color: '#ECFDF5' }}>
+            Drift Drop
+          </h1>
+          <p style={{ fontSize: '0.84rem', color: '#6B8E7B', marginTop: '0.25rem' }}>
+            Zero-knowledge peer-to-peer encrypted file transfers
+          </p>
+          <div style={{ marginTop: '0.75rem' }}>
+            <span className="crypto-badge">
+              <Lock size={12} />
+              WEBRTC + AES-256-GCM
+            </span>
+          </div>
+        </div>
+
+        <div className="workspace-tabs" style={{ width: '100%', marginBottom: '1.25rem' }}>
+          <button
+            type="button"
+            className={`workspace-tab ${mode === 'login' ? 'active' : ''}`}
+            style={{ flex: 1, justifyContent: 'center' }}
+            onClick={() => {
+              setMode('login');
+              setError('');
+              setFieldErrors([]);
+            }}
+          >
+            <LogIn size={15} />
+            <span>Sign In</span>
+          </button>
+          <button
+            type="button"
+            className={`workspace-tab ${mode === 'register' ? 'active' : ''}`}
+            style={{ flex: 1, justifyContent: 'center' }}
+            onClick={() => {
+              setMode('register');
+              setError('');
+              setFieldErrors([]);
+            }}
+          >
+            <UserPlus size={15} />
+            <span>Register</span>
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '0.95rem' }}>
+          {mode === 'register' && (
+            <div className="field-group">
+              <label className="field-label" htmlFor="auth-username">
+                Username
+              </label>
+              <input
+                id="auth-username"
+                type="text"
+                className="input"
+                placeholder="alex_dev"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                required
+                minLength={3}
+                maxLength={30}
+              />
+            </div>
+          )}
+
+          <div className="field-group">
+            <label className="field-label" htmlFor="auth-email">
+              Email Address
+            </label>
+            <input
+              id="auth-email"
+              type="email"
+              className="input"
+              placeholder="alex@example.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+            />
+          </div>
+
+          <div className="field-group">
+            <label className="field-label" htmlFor="auth-password">
+              Password
+            </label>
+            <input
+              id="auth-password"
+              type="password"
+              className="input"
+              placeholder={mode === 'register' ? 'Min 8 chars, letters & numbers' : 'Enter password'}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+              minLength={mode === 'register' ? 8 : 1}
+            />
+          </div>
+
+          {error && (
+            <div className="alert-error">
+              <p style={{ fontWeight: 500 }}>{error}</p>
+              {fieldErrors.length > 0 && (
+                <ul style={{ marginTop: '0.35rem', paddingLeft: '1.1rem', fontSize: '0.79rem' }}>
+                  {fieldErrors.map((fe, idx) => (
+                    <li key={`${fe.field}-${idx}`}>{fe.message}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          <button type="submit" className="btn-primary" disabled={submitting} style={{ marginTop: '0.25rem' }}>
+            {submitting
+              ? 'Authenticating…'
+              : mode === 'login'
+                ? 'Sign In to Workspace'
+                : 'Create Encrypted Account'}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+export default AuthPage;

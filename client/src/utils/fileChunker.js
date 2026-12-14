@@ -4,6 +4,14 @@ export const CHUNK_SIZE = 64 * 1024; // 64 KB
 export const BUFFER_HIGH_WATER_MARK = 4 * 1024 * 1024; // 4 MB backpressure pause threshold
 export const BUFFER_LOW_WATER_MARK = 1 * 1024 * 1024; // 1 MB resume threshold
 
+export const formatBytes = (bytes) => {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const idx = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  const value = bytes / 1024 ** idx;
+  return `${value.toFixed(idx === 0 ? 0 : 2)} ${units[idx]}`;
+};
+
 /**
  * Waits until RTCDataChannel.bufferedAmount drops below the low-water mark
  * so multi-gigabyte streams never exhaust browser RAM.
