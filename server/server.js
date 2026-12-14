@@ -6,6 +6,8 @@ import helmet from 'helmet';
 import { Server } from 'socket.io';
 import connectDB from './config/db.js';
 import authRoutes from './routes/authRoutes.js';
+import transferRoutes from './routes/transferRoutes.js';
+import registerSignalingHandler from './sockets/signalingHandler.js';
 import { notFoundHandler, errorHandler } from './middlewares/errorMiddleware.js';
 
 dotenv.config();
@@ -40,6 +42,7 @@ app.get('/api/health', (req, res) => {
 
 // Control plane API routes
 app.use('/api/auth', authRoutes);
+app.use('/api/transfers', transferRoutes);
 
 // Initialize Socket.IO for WebRTC signaling
 const io = new Server(httpServer, {
@@ -50,6 +53,7 @@ const io = new Server(httpServer, {
   },
 });
 
+registerSignalingHandler(io);
 app.set('io', io);
 
 // 404 & centralized error handling
