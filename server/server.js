@@ -5,6 +5,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import { Server } from 'socket.io';
 import connectDB from './config/db.js';
+import authRoutes from './routes/authRoutes.js';
 import { notFoundHandler, errorHandler } from './middlewares/errorMiddleware.js';
 
 dotenv.config();
@@ -36,6 +37,9 @@ app.get('/api/health', (req, res) => {
     timestamp: new Date().toISOString(),
   });
 });
+
+// Control plane API routes
+app.use('/api/auth', authRoutes);
 
 // Initialize Socket.IO for WebRTC signaling
 const io = new Server(httpServer, {

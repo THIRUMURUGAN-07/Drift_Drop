@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import User from '../models/User.js';
 
 export const verifyToken = (token) => {
   const secret = process.env.JWT_SECRET;
@@ -8,7 +9,7 @@ export const verifyToken = (token) => {
   return jwt.verify(token, secret);
 };
 
-export const protect = (req, res, next) => {
+export const protect = async (req, res, next) => {
   const authHeader = req.headers.authorization;
 
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -23,10 +24,20 @@ export const protect = (req, res, next) => {
 
   try {
     const decoded = verifyToken(token);
+    const user = await User.findById(decoded.id).select('_id username email');
+
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        message: 'User account no longer exists.',
+        errors: [],
+      });
+    }
+
     req.user = {
-      id: decoded.id,
-      username: decoded.username,
-      email: decoded.email,
+      id: user._id.toString(),
+      username: user.username,
+      email: user.email,
     };
     return next();
   } catch (error) {
