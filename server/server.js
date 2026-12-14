@@ -1,0 +1,66 @@
+import http from 'http';
+import dotenv from 'dotenv';
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import { Server } from 'socket.io';
+import connectDB from './config/db.js';
+import { notFoundHandler, errorHandler } from './middlewares/errorMiddleware.js';
+
+dotenv.config();
+
+const app = express();
+const httpServer = http.createServer(app);
+
+const clientOrigin = process.env.CLIENT_URL || 'http://localhost:5173';
+
+// Security & CORS middlewares (Control plane only; no file buffers touch this server)
+app.use(helmet());
+app.use(
+  cors({
+    origin: clientOrigin,
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+  })
+);
+app.use(express.json({ limit: '1mb' }));
+
+// Cloud health check endpoint
+app.get('/api/health', (req, res) => {
+  res.status(200).json({
+    success: true,
+    status: 'ok',
+    service: 'drift-drop-control-plane',
+    uptime: Math.round(process.uptime()),
+    timestamp: new Date().toISOString(),
+  });
+});
+
+// Initialize Socket.IO for WebRTC signaling
+const io = new Server(httpServer, {
+  cors: {
+    origin: clientOrigin,
+    methods: ['GET', 'POST'],
+    credentials: true,
+  },
+});
+
+app.set('io', io);
+
+// 404 & centralized error handling
+app.use(notFoundHandler);
+app.use(errorHandler);
+
+const PORT = process.env.PORT || 5000;
+
+const startServer = async () => {
+  await connectDB();
+  httpServer.listen(PORT, () => {
+    console.log(`Drift Drop control server running on port ${PORT}`);
+  });
+};
+
+startServer();
+
+export { app, httpServer, io };
