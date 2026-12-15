@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Lock, ShieldCheck, UserPlus, LogIn } from 'lucide-react';
+import { Lock, UserPlus, LogIn } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
+import { DriftDropLogo } from '../components/Navbar.jsx';
 
 const AuthPage = () => {
   const { login, register } = useAuth();
@@ -44,11 +45,8 @@ const AuthPage = () => {
     <div className="auth-wrapper">
       <div className="card auth-card">
         <div style={{ textAlign: 'center', marginBottom: '1.5rem' }}>
-          <div
-            className="brand-mark"
-            style={{ width: '44px', height: '44px', margin: '0 auto 0.9rem', borderRadius: '12px' }}
-          >
-            <ShieldCheck size={22} />
+          <div style={{ display: 'inline-flex', margin: '0 auto 0.9rem' }}>
+            <DriftDropLogo size={46} />
           </div>
           <h1 style={{ fontSize: '1.35rem', fontWeight: 700, color: '#ECFDF5' }}>
             Drift Drop
@@ -59,7 +57,7 @@ const AuthPage = () => {
           <div style={{ marginTop: '0.75rem' }}>
             <span className="crypto-badge">
               <Lock size={12} />
-              WEBRTC + AES-256-GCM
+              END-TO-END ENCRYPTED P2P
             </span>
           </div>
         </div>

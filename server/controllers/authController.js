@@ -14,7 +14,10 @@ const signToken = (user) => {
       email: user.email,
     },
     secret,
-    { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
+    {
+      algorithm: 'HS256',
+      expiresIn: process.env.JWT_EXPIRES_IN || '2h',
+    }
   );
 };
 
@@ -22,7 +25,7 @@ export const register = async (req, res, next) => {
   try {
     const { username, email, password } = req.body;
 
-    const existingEmail = await User.findOne({ email });
+    const existingEmail = await User.findOne({ email }).select('_id');
     if (existingEmail) {
       return res.status(400).json({
         success: false,
@@ -31,7 +34,7 @@ export const register = async (req, res, next) => {
       });
     }
 
-    const existingUsername = await User.findOne({ username });
+    const existingUsername = await User.findOne({ username }).select('_id');
     if (existingUsername) {
       return res.status(400).json({
         success: false,
@@ -48,7 +51,7 @@ export const register = async (req, res, next) => {
       message: 'Account created successfully',
       token,
       user: {
-        id: user._id,
+        id: user._id.toString(),
         username: user.username,
         email: user.email,
       },
@@ -62,7 +65,7 @@ export const login = async (req, res, next) => {
   try {
     const { email, password } = req.body;
 
-    const user = await User.findOne({ email }).select('+password');
+    const user = await User.findOne({ email }).select('+password -__v');
     if (!user) {
       return res.status(401).json({
         success: false,
@@ -87,7 +90,7 @@ export const login = async (req, res, next) => {
       message: 'Signed in successfully',
       token,
       user: {
-        id: user._id,
+        id: user._id.toString(),
         username: user.username,
         email: user.email,
       },

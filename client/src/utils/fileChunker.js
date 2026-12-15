@@ -4,6 +4,16 @@ export const CHUNK_SIZE = 64 * 1024; // 64 KB
 export const BUFFER_HIGH_WATER_MARK = 4 * 1024 * 1024; // 4 MB backpressure pause threshold
 export const BUFFER_LOW_WATER_MARK = 1 * 1024 * 1024; // 1 MB resume threshold
 
+export const sanitizeFileName = (rawName) => {
+  const cleaned = String(rawName || 'received_file')
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/[/\\]+/g, '_')
+    .replace(/\.\.+/g, '.')
+    .replace(/^\.+/, '')
+    .trim();
+  return (cleaned || 'received_file').slice(0, 255);
+};
+
 export const formatBytes = (bytes) => {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -171,21 +181,22 @@ export const prepareDiskWriters = async (files) => {
   }
 
   if (files.length === 1 && typeof window.showSaveFilePicker === 'function') {
-    const file = files[0];
+    const safeName = sanitizeFileName(files[0].fileName);
     const handle = await window.showSaveFilePicker({
-      suggestedName: file.fileName,
+      suggestedName: safeName,
     });
     const writable = await handle.createWritable();
-    writers.set(0, { mode: 'fsa', writable, fileName: file.fileName });
+    writers.set(0, { mode: 'fsa', writable, fileName: safeName });
     return writers;
   }
 
   if (files.length > 1 && typeof window.showDirectoryPicker === 'function') {
     const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
     for (let i = 0; i < files.length; i += 1) {
-      const fileHandle = await dirHandle.getFileHandle(files[i].fileName, { create: true });
+      const safeName = sanitizeFileName(files[i].fileName);
+      const fileHandle = await dirHandle.getFileHandle(safeName, { create: true });
       const writable = await fileHandle.createWritable();
-      writers.set(i, { mode: 'fsa', writable, fileName: files[i].fileName });
+      writers.set(i, { mode: 'fsa', writable, fileName: safeName });
     }
     return writers;
   }
@@ -198,7 +209,7 @@ const triggerBlobDownload = (chunks, fileName, mimeType) => {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = fileName;
+  link.download = sanitizeFileName(fileName);
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
@@ -241,7 +252,10 @@ export const attachReceiverStream = ({
       const control = JSON.parse(data);
 
       if (control.type === 'FILE_START') {
-        activeFile = control;
+        activeFile = {
+          ...control,
+          fileName: sanitizeFileName(control.fileName),
+        };
         activeHasher = new Sha256Hasher();
         const preset = preopenedWriters?.get(control.fileIndex);
 

@@ -6,7 +6,7 @@ export const verifyToken = (token) => {
   if (!secret) {
     throw new Error('JWT_SECRET environment variable is not configured');
   }
-  return jwt.verify(token, secret);
+  return jwt.verify(token, secret, { algorithms: ['HS256'] });
 };
 
 export const protect = async (req, res, next) => {
@@ -24,7 +24,7 @@ export const protect = async (req, res, next) => {
 
   try {
     const decoded = verifyToken(token);
-    const user = await User.findById(decoded.id).select('_id username email');
+    const user = await User.findById(decoded.id).select('-password -__v');
 
     if (!user) {
       return res.status(401).json({

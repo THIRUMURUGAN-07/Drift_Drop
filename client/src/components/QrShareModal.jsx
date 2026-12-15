@@ -41,7 +41,7 @@ const QrShareModal = ({ shareUrl, sessionId, peerStatus, onClose }) => {
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
           <span className="crypto-badge">
             <Lock size={13} />
-            AES-256-GCM KEY IN URL #HASH
+            PRIVATE KEY IN URL #HASH
           </span>
           <span className="status-pill">
             <Radio size={12} />

@@ -53,7 +53,7 @@ export class PeerConnectionManager {
   _bindPeerEvents() {
     this.pc.onicecandidate = (event) => {
       if (event.candidate) {
-        this.socket.emit('webrtc-ice-candidate', {
+        this.socket.emit('ice-candidate', {
           sessionId: this.sessionId,
           candidate: event.candidate,
         });
@@ -94,7 +94,7 @@ export class PeerConnectionManager {
 
         const answer = await this.pc.createAnswer();
         await this.pc.setLocalDescription(answer);
-        this.socket.emit('webrtc-answer', {
+        this.socket.emit('answer', {
           sessionId: this.sessionId,
           sdp: this.pc.localDescription,
         });
@@ -127,9 +127,9 @@ export class PeerConnectionManager {
       }
     };
 
-    this.socket.on('webrtc-offer', this._onOffer);
-    this.socket.on('webrtc-answer', this._onAnswer);
-    this.socket.on('webrtc-ice-candidate', this._onIceCandidate);
+    this.socket.on('offer', this._onOffer);
+    this.socket.on('answer', this._onAnswer);
+    this.socket.on('ice-candidate', this._onIceCandidate);
   }
 
   async _flushPendingCandidates() {
@@ -157,16 +157,16 @@ export class PeerConnectionManager {
 
     const offer = await this.pc.createOffer();
     await this.pc.setLocalDescription(offer);
-    this.socket.emit('webrtc-offer', {
+    this.socket.emit('offer', {
       sessionId: this.sessionId,
       sdp: this.pc.localDescription,
     });
   }
 
   destroy() {
-    this.socket.off('webrtc-offer', this._onOffer);
-    this.socket.off('webrtc-answer', this._onAnswer);
-    this.socket.off('webrtc-ice-candidate', this._onIceCandidate);
+    this.socket.off('offer', this._onOffer);
+    this.socket.off('answer', this._onAnswer);
+    this.socket.off('ice-candidate', this._onIceCandidate);
 
     if (this.dataChannel && this.dataChannel.readyState !== 'closed') {
       this.dataChannel.close();

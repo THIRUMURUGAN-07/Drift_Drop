@@ -26,7 +26,7 @@ const TransferProgress = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
             <span className="crypto-badge">
               <Lock size={12} />
-              AES-256-GCM
+              End-to-End Encrypted
             </span>
             <span
               className={`status-pill ${
@@ -64,7 +64,7 @@ const TransferProgress = ({
         </div>
 
         <div className="metric-box">
-          <div className="metric-label">64 KB Chunks</div>
+          <div className="metric-label">DATA PACKETS</div>
           <div className="metric-value">
             {progress?.chunksTransferred || 0} / {progress?.totalChunks || 0}
           </div>
@@ -88,7 +88,7 @@ const TransferProgress = ({
         <div className="card-elevated" style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.86rem', fontWeight: 600, color: '#ECFDF5' }}>
             <ShieldCheck size={16} style={{ color: '#34D399' }} />
-            <span>SHA-256 Integrity Verification</span>
+            <span>Verified Integrity Check</span>
           </div>
 
           {verificationResults.map((res, idx) => (
@@ -127,7 +127,7 @@ const TransferProgress = ({
           <span className="mono" style={{ fontSize: '0.8rem', color: acknowledged ? '#86EFAC' : '#6B8E7B' }}>
             {acknowledged
               ? 'RECEIPT ACKNOWLEDGED & LOGGED'
-              : 'Verify SHA-256 match and acknowledge receipt to complete audit log'}
+              : 'Confirm verified integrity and acknowledge receipt to complete audit log'}
           </span>
 
           {!acknowledged && onAcknowledge && (
@@ -147,7 +147,7 @@ const TransferProgress = ({
       {role === 'sender' && acknowledged && (
         <div className="alert-info" style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
           <CheckCircle2 size={16} />
-          <span>Receiver verified SHA-256 integrity and acknowledged receipt.</span>
+          <span>Receiver verified file integrity and acknowledged receipt.</span>
         </div>
       )}
     </div>

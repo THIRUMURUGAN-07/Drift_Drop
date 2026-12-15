@@ -168,7 +168,7 @@ const ReceivePage = () => {
               setVerificationResults(results);
               setAllVerified(verified);
               if (!verified) {
-                setError('SHA-256 integrity mismatch detected on received payload.');
+                setError('File integrity verification mismatch detected on received payload.');
               }
             },
             onError: (err) => {
@@ -181,7 +181,15 @@ const ReceivePage = () => {
       });
 
       peerManagerRef.current = manager;
-      socket.emit('transfer-accept', { sessionId });
+      socket.emit('accept-transfer', { sessionId }, async (ackRes) => {
+        if (ackRes && !ackRes.ok) {
+          try {
+            await api.patch(`/transfers/${sessionId}/status`, { status: 'IN_PROGRESS' });
+          } catch {
+            // Surface socket error if REST fallback also fails
+          }
+        }
+      });
       setStatus('IN_PROGRESS');
       setPhase('transferring');
     } catch (err) {
@@ -191,18 +199,57 @@ const ReceivePage = () => {
     }
   };
 
-  const handleDecline = () => {
+  const handleDecline = async () => {
     const socket = getSocket(token);
-    socket.emit('transfer-reject', { sessionId, reason: 'Declined by receiver' });
+    socket.emit('reject-transfer', { sessionId, reason: 'Declined by receiver' }, async (ackRes) => {
+      if (!ackRes?.ok) {
+        await api.patch(`/transfers/${sessionId}/status`, { status: 'REJECTED' }).catch(() => {});
+      }
+    });
     setStatus('REJECTED');
     setPhase('declined');
     cleanupPeer();
   };
 
-  const handleAcknowledge = () => {
+  const handleAcknowledge = async () => {
     setAckBusy(true);
     const socket = getSocket(token);
-    socket.emit('transfer-ack', { sessionId, verified: allVerified });
+    const targetStatus = allVerified ? 'COMPLETED' : 'FAILED';
+    let settled = false;
+
+    // Fallback to authenticated REST endpoint if socket event drops right at completion
+    const fallbackTimer = setTimeout(async () => {
+      if (settled) return;
+      try {
+        const { data } = await api.patch(`/transfers/${sessionId}/status`, { status: targetStatus });
+        setStatus(data.transfer?.status || targetStatus);
+        setAcknowledged(true);
+      } catch (err) {
+        setError(err.response?.data?.message || 'Failed to log receipt acknowledgment');
+      } finally {
+        setAckBusy(false);
+      }
+    }, 3000);
+
+    socket.emit('transfer-ack', { sessionId, verified: allVerified }, async (ackRes) => {
+      settled = true;
+      clearTimeout(fallbackTimer);
+      if (ackRes?.ok) {
+        setStatus(ackRes.status || targetStatus);
+        setAcknowledged(true);
+        setAckBusy(false);
+      } else {
+        try {
+          const { data } = await api.patch(`/transfers/${sessionId}/status`, { status: targetStatus });
+          setStatus(data.transfer?.status || targetStatus);
+          setAcknowledged(true);
+        } catch (err) {
+          setError(err.response?.data?.message || ackRes?.message || 'Failed to acknowledge receipt');
+        } finally {
+          setAckBusy(false);
+        }
+      }
+    });
   };
 
   if (loading) {

@@ -10,8 +10,8 @@ export const ALLOWED_STATUSES = [
 
 export const createTransferValidator = [
   body('files')
-    .isArray({ min: 1 })
-    .withMessage('files must be a non-empty array'),
+    .isArray({ min: 1, max: 100 })
+    .withMessage('files must be a non-empty array (max 100 files)'),
 
   body('files.*.fileName')
     .isString()
@@ -35,10 +35,10 @@ export const createTransferValidator = [
 
   body('files.*.sha256Hash')
     .isString()
-    .withMessage('Each file must include a sha256Hash string')
+    .withMessage('Each file must include an integrity digest string')
     .trim()
     .matches(/^[a-fA-F0-9]{64}$/)
-    .withMessage('sha256Hash must be a valid 64-character hexadecimal SHA-256 digest'),
+    .withMessage('File integrity digest must be a valid 64-character hexadecimal string'),
 ];
 
 export const sessionIdParamValidator = [

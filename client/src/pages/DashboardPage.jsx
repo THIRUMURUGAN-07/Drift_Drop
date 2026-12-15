@@ -17,7 +17,7 @@ import {
   exportKeyToBase64Url,
   generateEncryptionKey,
 } from '../utils/crypto.js';
-import { formatBytes, sendFilesOverChannel } from '../utils/fileChunker.js';
+import { formatBytes, sanitizeFileName, sendFilesOverChannel } from '../utils/fileChunker.js';
 import { PeerConnectionManager } from '../utils/webrtc.js';
 import FileDropzone from '../components/FileDropzone.jsx';
 import QrShareModal from '../components/QrShareModal.jsx';
@@ -65,6 +65,30 @@ const DashboardPage = () => {
   useEffect(() => {
     fetchHistory();
   }, [fetchHistory]);
+
+  // Real-time Transfer Logs synchronization across sender & receiver accounts
+  useEffect(() => {
+    if (!token) return undefined;
+    const socket = getSocket(token);
+
+    const onTransferLogUpdated = ({ transfer }) => {
+      if (!transfer?.sessionId) return;
+      setHistory((prev) => {
+        const idx = prev.findIndex((item) => item.sessionId === transfer.sessionId);
+        if (idx === -1) {
+          return [transfer, ...prev].slice(0, 30);
+        }
+        const next = [...prev];
+        next[idx] = transfer;
+        return next;
+      });
+    };
+
+    socket.on('transfer-log-updated', onTransferLogUpdated);
+    return () => {
+      socket.off('transfer-log-updated', onTransferLogUpdated);
+    };
+  }, [token]);
 
   const cleanupPeerSession = useCallback(() => {
     if (abortControllerRef.current) {
@@ -338,7 +362,7 @@ const DashboardPage = () => {
                   <div>
                     <h2 className="section-title">Select Payload</h2>
                     <p className="section-subtitle">
-                      Files are hashed with SHA-256 and encrypted per 64 KB chunk with AES-256-GCM
+                      End-to-end encrypted direct peer-to-peer transfer
                     </p>
                   </div>
                   <span className="crypto-badge">
@@ -358,7 +382,7 @@ const DashboardPage = () => {
                   <div className="alert-info">
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', marginBottom: '0.4rem' }}>
                       <span>
-                        Computing SHA-256 ({hashingState.index}/{hashingState.total}): {hashingState.fileName}
+                        Preparing integrity fingerprint ({hashingState.index}/{hashingState.total}): {hashingState.fileName}
                       </span>
                       <span className="mono">{hashingState.percent}%</span>
                     </div>
@@ -460,7 +484,11 @@ const DashboardPage = () => {
           ) : (
             <div className="history-list">
               {history.map((item) => {
-                const isSender = item.sender?._id === user?.id || item.sender?.username === user?.username;
+                const senderId = item.sender?._id || item.sender;
+                const isSender = String(senderId) === String(user?.id);
+                const peerUsername = isSender
+                  ? item.receiver?.username
+                  : item.sender?.username;
                 const statusClass =
                   item.status === 'COMPLETED'
                     ? 'completed'
@@ -482,8 +510,10 @@ const DashboardPage = () => {
                         }}
                       >
                         {isSender ? <ArrowUpRight size={13} /> : <ArrowDownLeft size={13} />}
-                        {isSender ? 'SENT' : 'RECEIVED'} · {item.files?.length || 0}{' '}
-                        {(item.files?.length || 0) === 1 ? 'FILE' : 'FILES'}
+                        {isSender ? 'SENT' : 'RECEIVED'}
+                        {peerUsername ? ` ${isSender ? 'TO' : 'FROM'} @${peerUsername}` : ''}
+                        {' · '}
+                        {item.files?.length || 0} {(item.files?.length || 0) === 1 ? 'FILE' : 'FILES'}
                       </span>
 
                       <span className={`status-pill ${statusClass}`}>{item.status}</span>
@@ -499,7 +529,7 @@ const DashboardPage = () => {
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      {item.files?.[0]?.fileName || 'Unnamed payload'}
+                      {sanitizeFileName(item.files?.[0]?.fileName || 'Unnamed payload')}
                       {item.files?.length > 1 ? ` +${item.files.length - 1} more` : ''}
                     </p>
 

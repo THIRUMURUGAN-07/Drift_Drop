@@ -1,5 +1,5 @@
 import { CheckCircle2, FileText, HardDriveDownload, Lock, XCircle } from 'lucide-react';
-import { formatBytes } from '../utils/fileChunker.js';
+import { formatBytes, sanitizeFileName } from '../utils/fileChunker.js';
 
 const AcceptPrompt = ({ transfer, hasDecryptionKey, onAccept, onDecline, busy }) => {
   if (!transfer) return null;
@@ -15,12 +15,11 @@ const AcceptPrompt = ({ transfer, hasDecryptionKey, onAccept, onDecline, busy })
         <div>
           <span className="crypto-badge" style={{ marginBottom: '0.55rem' }}>
             <Lock size={13} />
-            END-TO-END AES-256-GCM
+            END-TO-END ENCRYPTED
           </span>
           <h2 className="section-title">Incoming Encrypted Transfer</h2>
           <p className="section-subtitle">
-            From <strong style={{ color: '#86EFAC' }}>@{transfer.sender?.username || 'peer'}</strong> (
-            {transfer.sender?.email || 'verified user'})
+            From <strong style={{ color: '#86EFAC' }}>@{transfer.sender?.username || 'peer'}</strong> (verified peer)
           </p>
         </div>
 
@@ -57,10 +56,10 @@ const AcceptPrompt = ({ transfer, hasDecryptionKey, onAccept, onDecline, busy })
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  {file.fileName}
+                  {sanitizeFileName(file.fileName)}
                 </p>
                 <p className="mono" style={{ fontSize: '0.73rem', color: '#6B8E7B' }}>
-                  {formatBytes(file.fileSize)} · SHA-256: {file.sha256Hash?.slice(0, 14)}…
+                  {formatBytes(file.fileSize)} · Integrity ID: {file.sha256Hash?.slice(0, 14)}…
                 </p>
               </div>
             </div>

@@ -80,7 +80,7 @@ const FileDropzone = ({ files, onAddFiles, onRemoveFile, disabled }) => {
           Drop files here or click to select
         </p>
         <p style={{ fontSize: '0.8rem', color: '#6B8E7B', marginTop: '0.3rem' }}>
-          Supports multi-GB installers, .iso, .zip, .pdf, .docx — streamed directly in 64 KB chunks
+          Supports large installers, archives, and documents — streamed directly between devices
         </p>
       </div>
 
