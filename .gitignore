@@ -27,3 +27,7 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
+
+# Local implementation & report guides (kept locally, excluded from Git)
+implement.txt
+PROJECT_REPORT_GUIDE.md
