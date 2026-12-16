@@ -206,10 +206,11 @@ export const importKeyFromBase64Url = async (base64Url) => {
 };
 
 /**
- * Encrypts a binary chunk with AES-256-GCM using a fresh 12-byte random IV.
- * Output frame format: [ 12-byte IV | ciphertext + 16-byte GCM auth tag ]
+ * Encrypts a binary chunk with AES-256-GCM using a fresh 12-byte random IV and
+ * prepends a 4-byte Big-Endian packetIndex header:
+ * [ 4-byte Uint32 packetIndex | 12-byte IV | ciphertext + 16-byte GCM auth tag ]
  */
-export const encryptChunk = async (key, plainBuffer) => {
+export const encryptChunk = async (key, plainBuffer, packetIndex = 0) => {
   const iv = window.crypto.getRandomValues(new Uint8Array(12));
   const encryptedBuffer = await window.crypto.subtle.encrypt(
     { name: 'AES-GCM', iv },
@@ -217,29 +218,38 @@ export const encryptChunk = async (key, plainBuffer) => {
     plainBuffer
   );
 
-  const combined = new Uint8Array(12 + encryptedBuffer.byteLength);
-  combined.set(iv, 0);
-  combined.set(new Uint8Array(encryptedBuffer), 12);
+  const combined = new Uint8Array(16 + encryptedBuffer.byteLength);
+  new DataView(combined.buffer).setUint32(0, packetIndex >>> 0, false);
+  combined.set(iv, 4);
+  combined.set(new Uint8Array(encryptedBuffer), 16);
   return combined.buffer;
 };
 
 /**
- * Decrypts a binary frame formatted as [ 12-byte IV | ciphertext + auth tag ].
+ * Decrypts a binary frame formatted as:
+ * [ 4-byte Uint32 packetIndex | 12-byte IV | ciphertext + auth tag ]
  */
 export const decryptChunk = async (key, encryptedBuffer) => {
-  const frame = new Uint8Array(encryptedBuffer);
-  if (frame.byteLength <= 12) {
-    throw new Error('Corrupted encrypted chunk: missing IV or payload');
+  const frame =
+    encryptedBuffer instanceof Uint8Array
+      ? encryptedBuffer
+      : new Uint8Array(encryptedBuffer);
+
+  if (frame.byteLength <= 16) {
+    throw new Error('Corrupted encrypted packet: missing frame header or payload');
   }
 
-  const iv = frame.subarray(0, 12);
-  const ciphertext = frame.subarray(12);
+  const packetIndex = new DataView(frame.buffer, frame.byteOffset, 4).getUint32(0, false);
+  const iv = frame.subarray(4, 16);
+  const ciphertext = frame.subarray(16);
 
-  return window.crypto.subtle.decrypt(
+  const plainBuffer = await window.crypto.subtle.decrypt(
     { name: 'AES-GCM', iv },
     key,
     ciphertext
   );
+
+  return { packetIndex, plainBuffer };
 };
 
 export const parseShareLink = (rawInput) => {

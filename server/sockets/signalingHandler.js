@@ -694,6 +694,40 @@ const registerSignalingHandler = (io) => {
       }
     });
 
+    socket.on('leave-room', async (payload, ack) => {
+      if (!guardPayload(payload, ack)) return;
+      const { sessionId } = payload;
+
+      const auth = assertBoundParticipant(sessionId, ack);
+      if (!auth) return;
+
+      try {
+        if (auth.room.senderSocketId === socket.id) auth.room.senderSocketId = null;
+        if (auth.room.receiverSocketId === socket.id) auth.room.receiverSocketId = null;
+
+        socket.leave(sessionId);
+        socket.data.sessionId = null;
+        socket.data.role = null;
+
+        const transfer = await TransferLog.findOne({ sessionId });
+        if (transfer && transfer.status === 'IN_PROGRESS') {
+          transfer.status = 'CANCELLED';
+          await transfer.save();
+          await emitTransferLogUpdated(io, transfer._id);
+        }
+
+        socket.to(sessionId).emit('room-closed', {
+          sessionId,
+          by: { id: socket.user.id, username: socket.user.username },
+          reason: `@${socket.user.username} left the room`,
+        });
+
+        if (typeof ack === 'function') ack({ ok: true });
+      } catch {
+        if (typeof ack === 'function') ack({ ok: false, message: 'Failed to leave room' });
+      }
+    });
+
     socket.on('disconnect', async () => {
       const { sessionId, role } = socket.data || {};
       if (!sessionId || !isValidSessionId(sessionId)) return;

@@ -50,6 +50,8 @@ const DashboardPage = () => {
     incomingBatchPending,
     hasDecryptionKey,
     watchdogAlert,
+    roomClosedNotice,
+    setRoomClosedNotice,
     error,
     logs,
     createRoomSession,
@@ -58,7 +60,7 @@ const DashboardPage = () => {
     cancelActiveTransfer,
     acknowledgeReceipt,
     sendNewBatchInRoom,
-    leaveRoomAndReset,
+    closeAndLeaveRoom,
   } = useTransfer();
 
   const [activeMode, setActiveMode] = useState('send');
@@ -107,6 +109,20 @@ const DashboardPage = () => {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+      {roomClosedNotice && !sessionId && (
+        <div className="alert-info" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem' }}>
+          <span>{roomClosedNotice}</span>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => setRoomClosedNotice('')}
+            style={{ padding: '0.3rem 0.65rem', fontSize: '0.76rem' }}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Pinned Active Session Banner for persistent workspace navigation */}
       {sessionId && (
         <div className="active-session-banner">
@@ -115,7 +131,7 @@ const DashboardPage = () => {
               <Radio size={13} />
               ACTIVE ROOM · {sessionId.slice(0, 8)}…
             </span>
-            <span className="mono" style={{ fontSize: '0.82rem', color: '#CBD5E1' }}>
+            <span className="mono" style={{ fontSize: '0.82rem', color: '#A3A3A3' }}>
               {peerStatus} · {status} ({pct}%)
               {progress?.speedMBps ? ` · ${progress.speedMBps.toFixed(2)} MB/s` : ''}
             </span>
@@ -147,7 +163,7 @@ const DashboardPage = () => {
             <button
               type="button"
               className="btn-secondary"
-              onClick={leaveRoomAndReset}
+              onClick={closeAndLeaveRoom}
               style={{ padding: '0.45rem 0.85rem', fontSize: '0.8rem' }}
             >
               <span>Close Room</span>
@@ -166,10 +182,10 @@ const DashboardPage = () => {
         }}
       >
         <div>
-          <h1 style={{ fontSize: '1.45rem', fontWeight: 700, color: '#F8FAFC', letterSpacing: '-0.02em' }}>
+          <h1 style={{ fontSize: '1.45rem', fontWeight: 700, color: '#FFFFFF', letterSpacing: '-0.02em' }}>
             Encrypted P2P Workspace
           </h1>
-          <p style={{ fontSize: '0.86rem', color: '#94A3B8', marginTop: '0.2rem' }}>
+          <p style={{ fontSize: '0.86rem', color: '#737373', marginTop: '0.2rem' }}>
             Zero server payload buffering. Direct browser-to-browser streaming.
           </p>
         </div>
@@ -288,10 +304,10 @@ const DashboardPage = () => {
               {!canSendInRoom && sessionId && !incomingBatchPending && (
                 <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
                   <div>
-                    <p style={{ fontWeight: 600, color: '#F8FAFC', fontSize: '0.94rem' }}>
+                    <p style={{ fontWeight: 600, color: '#FFFFFF', fontSize: '0.94rem' }}>
                       Active Room Session
                     </p>
-                    <p style={{ fontSize: '0.82rem', color: '#94A3B8' }}>{peerStatus}</p>
+                    <p style={{ fontSize: '0.82rem', color: '#737373' }}>{peerStatus}</p>
                   </div>
                   <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
                     {shareUrl && (
@@ -307,7 +323,7 @@ const DashboardPage = () => {
                     <button
                       type="button"
                       className="btn-secondary"
-                      onClick={leaveRoomAndReset}
+                      onClick={closeAndLeaveRoom}
                     >
                       <span>Close Room</span>
                     </button>
@@ -366,9 +382,9 @@ const DashboardPage = () => {
               style={{
                 padding: '2rem 1rem',
                 textAlign: 'center',
-                color: '#94A3B8',
+                color: '#737373',
                 fontSize: '0.84rem',
-                border: '1px dashed #1E293B',
+                border: '1px dashed #262626',
                 borderRadius: '8px',
               }}
             >
@@ -401,7 +417,7 @@ const DashboardPage = () => {
                           alignItems: 'center',
                           gap: '0.3rem',
                           fontSize: '0.73rem',
-                          color: '#7DD3FC',
+                          color: '#A3A3A3',
                         }}
                       >
                         {isSender ? <ArrowUpRight size={13} /> : <ArrowDownLeft size={13} />}
@@ -417,7 +433,7 @@ const DashboardPage = () => {
                     <p
                       style={{
                         fontSize: '0.84rem',
-                        color: '#F8FAFC',
+                        color: '#FFFFFF',
                         fontWeight: 500,
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
@@ -434,7 +450,7 @@ const DashboardPage = () => {
                         display: 'flex',
                         justifyContent: 'space-between',
                         fontSize: '0.72rem',
-                        color: '#94A3B8',
+                        color: '#737373',
                       }}
                     >
                       <span>{formatBytes(item.totalSize)}</span>

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Lock, UserPlus, LogIn } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
+import { DriftDropLogo } from '../components/Navbar.jsx';
 
 const AuthPage = () => {
   const { login, register } = useAuth();
@@ -45,22 +46,12 @@ const AuthPage = () => {
       <div className="card auth-card">
         <div style={{ textAlign: 'center', marginBottom: '1.5rem' }}>
           <div style={{ display: 'inline-flex', margin: '0 auto 0.9rem' }}>
-            <img
-              src="/driftdrop-logo.jpeg"
-              alt="Drift Drop"
-              style={{
-                width: '48px',
-                height: '48px',
-                borderRadius: '10px',
-                objectFit: 'cover',
-                border: '1px solid #2B3A4F',
-              }}
-            />
+            <DriftDropLogo size={48} />
           </div>
-          <h1 style={{ fontSize: '1.35rem', fontWeight: 700, color: '#F8FAFC' }}>
+          <h1 style={{ fontSize: '1.35rem', fontWeight: 700, color: '#FFFFFF' }}>
             Drift Drop
           </h1>
-          <p style={{ fontSize: '0.84rem', color: '#94A3B8', marginTop: '0.25rem' }}>
+          <p style={{ fontSize: '0.84rem', color: '#737373', marginTop: '0.25rem' }}>
             Zero-knowledge peer-to-peer encrypted file transfers
           </p>
           <div style={{ marginTop: '0.75rem' }}>

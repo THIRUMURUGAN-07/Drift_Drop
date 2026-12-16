@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useLocation, useParams } from 'react-router-dom';
-import { ArrowLeft, Lock, Send, XCircle } from 'lucide-react';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { ArrowLeft, Lock, LogOut, Send, XCircle } from 'lucide-react';
 import { useTransfer } from '../context/TransferContext.jsx';
 import AcceptPrompt from '../components/AcceptPrompt.jsx';
 import TransferProgress from '../components/TransferProgress.jsx';
@@ -9,6 +9,7 @@ import FileDropzone from '../components/FileDropzone.jsx';
 const ReceivePage = () => {
   const { sessionId } = useParams();
   const location = useLocation();
+  const navigate = useNavigate();
 
   const {
     sessionId: activeSessionId,
@@ -27,6 +28,7 @@ const ReceivePage = () => {
     incomingBatchPending,
     hasDecryptionKey,
     watchdogAlert,
+    roomClosedNotice,
     error,
     logs,
     joinRoomAsReceiver,
@@ -35,7 +37,7 @@ const ReceivePage = () => {
     cancelActiveTransfer,
     acknowledgeReceipt,
     sendNewBatchInRoom,
-    leaveRoomAndReset,
+    closeAndLeaveRoom,
   } = useTransfer();
 
   const [replyFiles, setReplyFiles] = useState([]);
@@ -54,6 +56,18 @@ const ReceivePage = () => {
       joinRoomAsReceiver(sessionId, keyFromHash, tokenFromHash);
     }
   }, [sessionId, keyFromHash, tokenFromHash, joinRoomAsReceiver]);
+
+  // Redirect receiver back to /dashboard automatically if the peer closes/ends the room
+  useEffect(() => {
+    if (roomClosedNotice) {
+      navigate('/dashboard', { replace: true });
+    }
+  }, [roomClosedNotice, navigate]);
+
+  const handleLeaveRoom = async () => {
+    await closeAndLeaveRoom();
+    navigate('/dashboard', { replace: true });
+  };
 
   const handleAddReplyFiles = useCallback((incoming) => {
     setReplyFiles((prev) => {
@@ -86,7 +100,7 @@ const ReceivePage = () => {
   if (loadingSession) {
     return (
       <div className="card" style={{ textAlign: 'center', padding: '3rem' }}>
-        <p className="mono" style={{ color: '#7DD3FC' }}>
+        <p className="mono" style={{ color: '#FFFFFF' }}>
           VERIFYING TRANSFER SESSION…
         </p>
       </div>
@@ -96,17 +110,17 @@ const ReceivePage = () => {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', maxWidth: '800px', margin: '0 auto' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-        {/* Back to Workspace leaves the active room/transfer running in TransferContext */}
-        <Link to="/" className="btn-secondary" style={{ textDecoration: 'none' }}>
+        {/* Back to Workspace navigates without cancelling or disconnecting the active transfer */}
+        <Link to="/dashboard" className="btn-secondary" style={{ textDecoration: 'none' }}>
           <ArrowLeft size={15} />
           <span>Back to Workspace</span>
         </Link>
 
-        {activeSessionId && (
-          <button type="button" className="btn-secondary" onClick={leaveRoomAndReset}>
-            <span>Leave Room</span>
-          </button>
-        )}
+        {/* Leave Room terminates the session cleanly and redirects to /dashboard */}
+        <button type="button" className="btn-danger" onClick={handleLeaveRoom}>
+          <LogOut size={15} />
+          <span>Leave Room</span>
+        </button>
       </div>
 
       {error && <div className="alert-error">{error}</div>}
@@ -195,7 +209,7 @@ const ReceivePage = () => {
 
       {stage === 'declined' && (
         <div className="card" style={{ textAlign: 'center', padding: '2.5rem' }}>
-          <XCircle size={32} style={{ color: '#F87171', marginBottom: '0.75rem' }} />
+          <XCircle size={32} style={{ color: '#EF4444', marginBottom: '0.75rem' }} />
           <h2 className="section-title">Transfer Declined</h2>
           <p className="section-subtitle" style={{ marginTop: '0.35rem' }}>
             You declined this transfer session. No files were downloaded or decrypted.

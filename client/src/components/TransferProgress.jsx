@@ -94,7 +94,7 @@ const TransferProgress = ({
               <span>Cancel Transfer</span>
             </button>
           )}
-          <div className="mono" style={{ fontSize: '1.35rem', fontWeight: 700, color: '#7DD3FC' }}>
+          <div className="mono" style={{ fontSize: '1.35rem', fontWeight: 700, color: '#FFFFFF' }}>
             {percentDisplay}
           </div>
         </div>
@@ -164,7 +164,7 @@ const TransferProgress = ({
       </div>
 
       {progress?.storageMode && direction === 'incoming' && (
-        <p className="mono" style={{ fontSize: '0.75rem', color: '#94A3B8' }}>
+        <p className="mono" style={{ fontSize: '0.75rem', color: '#737373' }}>
           STORAGE MODE:{' '}
           {progress.storageMode === 'disk-stream'
             ? 'Direct Device Storage'
@@ -174,8 +174,8 @@ const TransferProgress = ({
 
       {verificationResults && verificationResults.length > 0 && (
         <div className="card-elevated" style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.86rem', fontWeight: 600, color: '#F8FAFC' }}>
-            <ShieldCheck size={16} style={{ color: '#7DD3FC' }} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.86rem', fontWeight: 600, color: '#FFFFFF' }}>
+            <ShieldCheck size={16} style={{ color: '#FFFFFF' }} />
             <span>Verified Integrity Check</span>
           </div>
 
@@ -189,12 +189,12 @@ const TransferProgress = ({
                 gap: '0.75rem',
                 fontSize: '0.8rem',
                 paddingTop: '0.35rem',
-                borderTop: '1px solid #1E293B',
+                borderTop: '1px solid #262626',
               }}
             >
               <div style={{ minWidth: 0 }}>
-                <p style={{ color: '#F8FAFC', fontWeight: 500 }}>{sanitizeFileName(res.fileName)}</p>
-                <p className="mono" style={{ fontSize: '0.72rem', color: '#94A3B8' }}>
+                <p style={{ color: '#FFFFFF', fontWeight: 500 }}>{sanitizeFileName(res.fileName)}</p>
+                <p className="mono" style={{ fontSize: '0.72rem', color: '#737373' }}>
                   Integrity ID: {res.actualHash.slice(0, 24)}…
                 </p>
               </div>
@@ -212,7 +212,7 @@ const TransferProgress = ({
 
       {direction === 'incoming' && verificationResults && verificationResults.length > 0 && (
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-          <span className="mono" style={{ fontSize: '0.8rem', color: acknowledged ? '#7DD3FC' : '#94A3B8' }}>
+          <span className="mono" style={{ fontSize: '0.8rem', color: acknowledged ? '#FFFFFF' : '#A3A3A3' }}>
             {acknowledged
               ? 'RECEIPT ACKNOWLEDGED & LOGGED'
               : 'Confirm verified integrity and acknowledge receipt to complete audit log'}
@@ -241,7 +241,7 @@ const TransferProgress = ({
 
       {logs.length > 0 && (
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.4rem', fontSize: '0.75rem', color: '#94A3B8' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.4rem', fontSize: '0.75rem', color: '#737373' }}>
             <Terminal size={13} />
             <span className="mono">LIVE SESSION LOG</span>
           </div>
@@ -252,13 +252,13 @@ const TransferProgress = ({
                 style={{
                   color:
                     entry.tone === 'error'
-                      ? '#F87171'
+                      ? '#EF4444'
                       : entry.tone === 'accent'
-                        ? '#7DD3FC'
-                        : '#CBD5E1',
+                        ? '#FFFFFF'
+                        : '#A3A3A3',
                 }}
               >
-                <span style={{ color: '#64748B' }}>[{entry.time}]</span> {entry.text}
+                <span style={{ color: '#737373' }}>[{entry.time}]</span> {entry.text}
               </div>
             ))}
           </div>

@@ -74,10 +74,17 @@ export const TransferProvider = ({ children }) => {
   const lastByteTimestampRef = useRef(0);
   const lastBytesValueRef = useRef(0);
   const sessionIdRef = useRef(null);
+  const roomRoleRef = useRef(null);
+  const intentionallyLeftRef = useRef(null);
+  const [roomClosedNotice, setRoomClosedNotice] = useState('');
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
   }, [sessionId]);
+
+  useEffect(() => {
+    roomRoleRef.current = roomRole;
+  }, [roomRole]);
 
   const appendLog = useCallback((text, tone = 'info') => {
     setLogs((prev) => [
@@ -206,6 +213,10 @@ export const TransferProvider = ({ children }) => {
         return;
       }
 
+      setProgress(null);
+      setVerificationResults([]);
+      setAllVerified(false);
+      setAcknowledged(false);
       setStage('streaming');
       setWatchdogAlert('');
       lastByteTimestampRef.current = Date.now();
@@ -282,6 +293,7 @@ export const TransferProvider = ({ children }) => {
       try {
         const result = await sendFilesOverChannel({
           dataChannel: channel,
+          peerConnection: peerManagerRef.current?.pc,
           fileEntries: payload.fileEntries,
           aesKey: payload.aesKey,
           signal: abortController.signal,
@@ -474,6 +486,27 @@ export const TransferProvider = ({ children }) => {
       setPeerStatus('Peer disconnected');
     };
 
+    const onRoomClosed = async ({ reason }) => {
+      intentionallyLeftRef.current = sessionId;
+      await destroyPeerConnection();
+      activePayloadRef.current = null;
+      pendingIncomingRef.current = null;
+      aesKeyRef.current = null;
+      setSessionId(null);
+      setRoomRole(null);
+      setBatchDirection(null);
+      setShareUrl('');
+      setShowQrModal(false);
+      setTransfer(null);
+      setStage('idle');
+      setProgress(null);
+      setConnectionState('');
+      setIncomingBatchPending(false);
+      setWatchdogAlert('');
+      setRoomClosedNotice(reason || 'Peer closed the room');
+      fetchHistory();
+    };
+
     socket.on('peer-joined', onPeerJoined);
     socket.on('transfer-accepted', onTransferAccepted);
     socket.on('transfer-rejected', onTransferRejected);
@@ -483,6 +516,7 @@ export const TransferProvider = ({ children }) => {
     socket.on('transfer-failed', onTransferFailed);
     socket.on('room-error', onRoomError);
     socket.on('peer-disconnected', onPeerDisconnected);
+    socket.on('room-closed', onRoomClosed);
 
     return () => {
       socket.off('peer-joined', onPeerJoined);
@@ -494,6 +528,7 @@ export const TransferProvider = ({ children }) => {
       socket.off('transfer-failed', onTransferFailed);
       socket.off('room-error', onRoomError);
       socket.off('peer-disconnected', onPeerDisconnected);
+      socket.off('room-closed', onRoomClosed);
     };
   }, [
     sessionId,
@@ -502,6 +537,7 @@ export const TransferProvider = ({ children }) => {
     ensurePeerManager,
     runOutgoingStream,
     stopActiveStreams,
+    destroyPeerConnection,
     fetchHistory,
     appendLog,
   ]);
@@ -545,6 +581,8 @@ export const TransferProvider = ({ children }) => {
   const createRoomSession = async (files) => {
     if (!files || files.length === 0) return;
 
+    intentionallyLeftRef.current = null;
+    setRoomClosedNotice('');
     setError('');
     setWatchdogAlert('');
     await destroyPeerConnection();
@@ -597,11 +635,15 @@ export const TransferProvider = ({ children }) => {
     async (targetSessionId, keyFromHash, tokenFromHash) => {
       if (!targetSessionId || !token) return;
 
-      // Preserve active room & tunnel when returning from DashboardPage
-      if (sessionIdRef.current === targetSessionId && roomRole === 'receiver') {
+      // Do not auto-rejoin a room the user just exited or while already bound to it
+      if (intentionallyLeftRef.current === targetSessionId) {
+        return;
+      }
+      if (sessionIdRef.current === targetSessionId && roomRoleRef.current === 'receiver') {
         return;
       }
 
+      setRoomClosedNotice('');
       setError('');
       setWatchdogAlert('');
       setLoadingSession(true);
@@ -669,7 +711,7 @@ export const TransferProvider = ({ children }) => {
         setLoadingSession(false);
       }
     },
-    [token, roomRole, destroyPeerConnection, appendLog]
+    [token, destroyPeerConnection, appendLog]
   );
 
   const acceptIncomingTransfer = async () => {
@@ -861,7 +903,20 @@ export const TransferProvider = ({ children }) => {
     }
   };
 
-  const leaveRoomAndReset = async () => {
+  const closeAndLeaveRoom = async () => {
+    const activeId = sessionIdRef.current;
+    if (activeId) {
+      intentionallyLeftRef.current = activeId;
+    }
+
+    if (activeId && token) {
+      try {
+        getSocket(token).emit('leave-room', { sessionId: activeId });
+      } catch {
+        // Proceed with local cleanup even if socket is disconnected
+      }
+    }
+
     await destroyPeerConnection();
     activePayloadRef.current = null;
     pendingIncomingRef.current = null;
@@ -883,6 +938,7 @@ export const TransferProvider = ({ children }) => {
     setWatchdogAlert('');
     setError('');
     setLogs([]);
+    fetchHistory();
   };
 
   return (
@@ -913,6 +969,8 @@ export const TransferProvider = ({ children }) => {
         incomingBatchPending,
         hasDecryptionKey,
         watchdogAlert,
+        roomClosedNotice,
+        setRoomClosedNotice,
         error,
         logs,
         createRoomSession,
@@ -922,7 +980,7 @@ export const TransferProvider = ({ children }) => {
         cancelActiveTransfer,
         acknowledgeReceipt,
         sendNewBatchInRoom,
-        leaveRoomAndReset,
+        closeAndLeaveRoom,
       }}
     >
       {children}

@@ -1,6 +1,7 @@
 import { Sha256Hasher, decryptChunk, encryptChunk } from './crypto.js';
 
-export const CHUNK_SIZE = 256 * 1024; // 256 KB
+// 240 KB plaintext per packet keeps framed size (240 KB + 32 B header/tag) safely under WebRTC 256 KB SCTP maxMessageSize
+export const CHUNK_SIZE = 240 * 1024;
 export const BUFFER_LOW_WATER_MARK = 4 * 1024 * 1024; // 4 MB resume threshold
 export const BUFFER_HIGH_WATER_MARK = 16 * 1024 * 1024; // 16 MB max buffer cap
 
@@ -33,6 +34,14 @@ export const formatDuration = (seconds) => {
     return `${hrs}h ${String(remMins).padStart(2, '0')}m`;
   }
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+};
+
+export const getEffectiveChunkSize = (peerConnection) => {
+  const maxMsg = peerConnection?.sctp?.maxMessageSize;
+  if (Number.isFinite(maxMsg) && maxMsg > 4096) {
+    return Math.min(CHUNK_SIZE, maxMsg - 1024);
+  }
+  return CHUNK_SIZE;
 };
 
 /**
@@ -137,20 +146,17 @@ const safeSend = (dataChannel, payload, signal) => {
   if (signal?.aborted || !dataChannel || dataChannel.readyState !== 'open') {
     return false;
   }
-  try {
-    dataChannel.send(payload);
-    return true;
-  } catch {
-    return false;
-  }
+  dataChannel.send(payload);
+  return true;
 };
 
 /**
- * Streams files using 256 KB chunks with 2-chunk lookahead pipelining so file reading
- * and encryption overlap with network transmission.
+ * Streams files in strict sequential packet order [packetIndex][IV][ciphertext]
+ * with 2-chunk lookahead pipelining and SCTP-safe chunk sizing.
  */
 export const sendFilesOverChannel = async ({
   dataChannel,
+  peerConnection,
   fileEntries,
   aesKey,
   onProgress,
@@ -158,9 +164,10 @@ export const sendFilesOverChannel = async ({
 }) => {
   await waitForChannelOpen(dataChannel, 20000);
 
+  const effectiveChunkSize = getEffectiveChunkSize(peerConnection);
   const totalBytes = fileEntries.reduce((sum, entry) => sum + entry.file.size, 0);
   const totalChunks = fileEntries.reduce(
-    (sum, entry) => sum + Math.max(1, Math.ceil(entry.file.size / CHUNK_SIZE)),
+    (sum, entry) => sum + Math.max(1, Math.ceil(entry.file.size / effectiveChunkSize)),
     0
   );
 
@@ -168,23 +175,30 @@ export const sendFilesOverChannel = async ({
   let chunksSent = 0;
   const startTime = performance.now();
 
-  const prepareEncryptedSlice = async (file, offset) => {
-    const slice = file.slice(offset, offset + CHUNK_SIZE);
+  const prepareEncryptedSlice = async (file, offset, packetIndex) => {
+    const slice = file.slice(offset, offset + effectiveChunkSize);
     const plainBuffer = await slice.arrayBuffer();
-    const encryptedFrame = await encryptChunk(aesKey, plainBuffer);
-    return { plainLength: plainBuffer.byteLength, encryptedFrame };
+    const encryptedFrame = await encryptChunk(aesKey, plainBuffer, packetIndex);
+    return {
+      packetIndex,
+      plainLength: plainBuffer.byteLength,
+      encryptedFrame,
+    };
   };
 
   for (let fileIndex = 0; fileIndex < fileEntries.length; fileIndex += 1) {
     const { file, sha256Hash } = fileEntries[fileIndex];
     const safeName = sanitizeFileName(file.name);
-    const fileTotalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
+    const fileTotalChunks = Math.max(1, Math.ceil(file.size / effectiveChunkSize));
 
     if (signal?.aborted || dataChannel.readyState !== 'open') {
-      safeSend(
-        dataChannel,
-        JSON.stringify({ type: 'TRANSFER_ABORT', reason: 'Cancelled by peer' })
-      );
+      if (dataChannel.readyState === 'open') {
+        try {
+          dataChannel.send(JSON.stringify({ type: 'TRANSFER_ABORT', reason: 'Cancelled by peer' }));
+        } catch {
+          // Ignore send errors on closed channel
+        }
+      }
       return { aborted: true };
     }
 
@@ -196,22 +210,26 @@ export const sendFilesOverChannel = async ({
         fileName: safeName,
         fileSize: file.size,
         mimeType: file.type || 'application/octet-stream',
-        sha256Hash,
+        sha256Hash: String(sha256Hash || '').toLowerCase(),
         totalChunks: fileTotalChunks,
+        chunkSize: effectiveChunkSize,
       }),
       signal
     );
     if (!startSent) return { aborted: true };
 
-    // 2-chunk lookahead prefetch queue
+    // 2-chunk lookahead prefetch queue preserving strict sequential packetIndex order
     const pipeline = [];
     let nextReadOffset = 0;
+    let nextPacketIndex = 0;
 
     const enqueueNext = () => {
       if (nextReadOffset < file.size && !signal?.aborted) {
         const currentOffset = nextReadOffset;
-        nextReadOffset += CHUNK_SIZE;
-        pipeline.push(prepareEncryptedSlice(file, currentOffset));
+        const currentIndex = nextPacketIndex;
+        nextReadOffset += effectiveChunkSize;
+        nextPacketIndex += 1;
+        pipeline.push(prepareEncryptedSlice(file, currentOffset, currentIndex));
       }
     };
 
@@ -285,7 +303,7 @@ export const sendFilesOverChannel = async ({
           type: 'FILE_END',
           fileIndex,
           fileName: safeName,
-          sha256Hash,
+          sha256Hash: String(sha256Hash || '').toLowerCase(),
         }),
         signal
       )
@@ -297,7 +315,7 @@ export const sendFilesOverChannel = async ({
   safeSend(
     dataChannel,
     JSON.stringify({
-      type: 'TRANSFER_COMPLETE',
+      type: 'BATCH_COMPLETE',
       totalFiles: fileEntries.length,
     }),
     signal
@@ -354,8 +372,8 @@ const triggerBlobDownload = (chunks, fileName, mimeType) => {
 };
 
 /**
- * Attaches a sequential decrypt-hash-write pipeline to an incoming RTCDataChannel.
- * Returns a controller with abort() so mid-transfer cancels discard partial disk files.
+ * Attaches a sequential decrypt-verify-hash-write pipeline to an incoming RTCDataChannel.
+ * Enforces strict packetIndex ordering and isolates JSON control frames from file bytes.
  */
 export const attachReceiverStream = ({
   dataChannel,
@@ -368,7 +386,7 @@ export const attachReceiverStream = ({
   onError,
 }) => {
   const totalBytes = expectedFiles.reduce((sum, f) => sum + f.fileSize, 0);
-  const totalChunks = expectedFiles.reduce(
+  let totalChunks = expectedFiles.reduce(
     (sum, f) => sum + Math.max(1, Math.ceil(f.fileSize / CHUNK_SIZE)),
     0
   );
@@ -381,6 +399,7 @@ export const attachReceiverStream = ({
   let activeWriter = null;
   let activeFallbackChunks = null;
   let activeHasher = null;
+  let expectedPacketIndex = 0;
   let aborted = false;
   const verificationResults = [];
 
@@ -403,11 +422,24 @@ export const attachReceiverStream = ({
     activeFallbackChunks = null;
     activeFile = null;
     activeHasher = null;
+    expectedPacketIndex = 0;
+  };
+
+  const toArrayBuffer = async (rawData) => {
+    if (rawData instanceof ArrayBuffer) return rawData;
+    if (typeof Blob !== 'undefined' && rawData instanceof Blob) {
+      return rawData.arrayBuffer();
+    }
+    if (ArrayBuffer.isView(rawData)) {
+      return rawData.buffer.slice(rawData.byteOffset, rawData.byteOffset + rawData.byteLength);
+    }
+    throw new Error('Unsupported binary packet type received');
   };
 
   const processMessage = async (data) => {
     if (aborted) return;
 
+    // Strictly isolate JSON control frames from binary file packets
     if (typeof data === 'string') {
       const control = JSON.parse(data);
 
@@ -417,8 +449,16 @@ export const attachReceiverStream = ({
           fileName: sanitizeFileName(control.fileName),
         };
         activeHasher = new Sha256Hasher();
-        const preset = preopenedWriters?.get(control.fileIndex);
+        expectedPacketIndex = 0;
 
+        if (Number.isFinite(control.chunkSize) && control.chunkSize > 0) {
+          totalChunks = expectedFiles.reduce(
+            (sum, f) => sum + Math.max(1, Math.ceil(f.fileSize / control.chunkSize)),
+            0
+          );
+        }
+
+        const preset = preopenedWriters?.get(control.fileIndex);
         if (preset?.mode === 'fsa') {
           activeWriter = preset.writable;
           activeFallbackChunks = null;
@@ -432,9 +472,18 @@ export const attachReceiverStream = ({
       if (control.type === 'FILE_END') {
         if (!activeFile || !activeHasher) return;
 
-        const actualHash = activeHasher.digestHex();
-        const expectedHash = (activeFile.sha256Hash || '').toLowerCase();
-        const verified = actualHash === expectedHash;
+        if (
+          Number.isFinite(activeFile.totalChunks) &&
+          expectedPacketIndex !== activeFile.totalChunks
+        ) {
+          throw new Error(
+            `Incomplete file stream: expected ${activeFile.totalChunks} packets, received ${expectedPacketIndex}`
+          );
+        }
+
+        const computedHash = activeHasher.digestHex().toLowerCase();
+        const expectedHash = String(control.sha256Hash || activeFile.sha256Hash || '').toLowerCase();
+        const verified = computedHash === expectedHash;
 
         if (activeWriter) {
           await activeWriter.close();
@@ -447,7 +496,7 @@ export const attachReceiverStream = ({
           fileName: activeFile.fileName,
           fileSize: activeFile.fileSize,
           expectedHash,
-          actualHash,
+          actualHash: computedHash,
           verified,
         });
 
@@ -455,10 +504,11 @@ export const attachReceiverStream = ({
         activeWriter = null;
         activeFallbackChunks = null;
         activeHasher = null;
+        expectedPacketIndex = 0;
         return;
       }
 
-      if (control.type === 'TRANSFER_COMPLETE') {
+      if (control.type === 'BATCH_COMPLETE' || control.type === 'TRANSFER_COMPLETE') {
         const allVerified =
           verificationResults.length > 0 && verificationResults.every((r) => r.verified);
         if (onComplete) {
@@ -486,8 +536,16 @@ export const attachReceiverStream = ({
       return;
     }
 
-    const plainBuffer = await decryptChunk(aesKey, data);
+    const packetBuffer = await toArrayBuffer(data);
+    const { packetIndex, plainBuffer } = await decryptChunk(aesKey, packetBuffer);
     if (aborted) return;
+
+    if (packetIndex !== expectedPacketIndex) {
+      throw new Error(
+        `Packet ordering error: expected packet ${expectedPacketIndex}, received ${packetIndex}`
+      );
+    }
+    expectedPacketIndex += 1;
 
     const plainBytes = new Uint8Array(plainBuffer);
     activeHasher.update(plainBytes);

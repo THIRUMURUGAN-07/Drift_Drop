@@ -83,34 +83,34 @@ const FileDropzone = ({ files, onAddFiles, onRemoveFile, disabled, enablePaste =
             display: 'inline-flex',
             padding: '0.7rem',
             borderRadius: '10px',
-            background: 'rgba(56, 189, 248, 0.12)',
-            border: '1px solid rgba(56, 189, 248, 0.28)',
-            color: '#7DD3FC',
+            background: '#171717',
+            border: '1px solid #333333',
+            color: '#FFFFFF',
             marginBottom: '0.75rem',
           }}
         >
           <UploadCloud size={24} />
         </div>
-        <p style={{ fontWeight: 600, color: '#F8FAFC', fontSize: '0.94rem' }}>
+        <p style={{ fontWeight: 600, color: '#FFFFFF', fontSize: '0.94rem' }}>
           Drop files here, click to select, or press Ctrl+V to paste
         </p>
-        <p style={{ fontSize: '0.8rem', color: '#94A3B8', marginTop: '0.3rem' }}>
+        <p style={{ fontSize: '0.8rem', color: '#737373', marginTop: '0.3rem' }}>
           Supports large installers, archives, and documents — streamed directly between devices
         </p>
       </div>
 
       {files.length > 0 && (
         <div style={{ marginTop: '1rem' }}>
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              fontSize: '0.78rem',
-              color: '#CBD5E1',
-              marginBottom: '0.5rem',
-            }}
-          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                fontSize: '0.78rem',
+                color: '#A3A3A3',
+                marginBottom: '0.5rem',
+              }}
+            >
             <span className="mono">
               {files.length} {files.length === 1 ? 'FILE' : 'FILES'} QUEUED
             </span>
@@ -123,7 +123,7 @@ const FileDropzone = ({ files, onAddFiles, onRemoveFile, disabled, enablePaste =
               return (
                 <div key={`${safeName}-${file.size}-${idx}`} className="file-row">
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem', minWidth: 0 }}>
-                    <span style={{ color: '#7DD3FC', flexShrink: 0 }}>
+                    <span style={{ color: '#FFFFFF', flexShrink: 0 }}>
                       {getFileIcon(safeName)}
                     </span>
                     <div style={{ minWidth: 0 }}>
@@ -131,7 +131,7 @@ const FileDropzone = ({ files, onAddFiles, onRemoveFile, disabled, enablePaste =
                         style={{
                           fontSize: '0.87rem',
                           fontWeight: 500,
-                          color: '#F8FAFC',
+                          color: '#FFFFFF',
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
                           whiteSpace: 'nowrap',
@@ -139,7 +139,7 @@ const FileDropzone = ({ files, onAddFiles, onRemoveFile, disabled, enablePaste =
                       >
                         {safeName}
                       </p>
-                      <p className="mono" style={{ fontSize: '0.73rem', color: '#94A3B8' }}>
+                      <p className="mono" style={{ fontSize: '0.73rem', color: '#737373' }}>
                         {getExtensionBadge(safeName)} · {formatBytes(file.size)} ·{' '}
                         {file.type || 'application/octet-stream'}
                       </p>

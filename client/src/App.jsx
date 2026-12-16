@@ -13,7 +13,7 @@ const ProtectedRoute = ({ children }) => {
   if (loading) {
     return (
       <div className="main-container" style={{ textAlign: 'center', paddingTop: '4rem' }}>
-        <p className="mono" style={{ color: '#7DD3FC' }}>
+        <p className="mono" style={{ color: '#FFFFFF' }}>
           INITIALIZING ENCRYPTED SESSION…
         </p>
       </div>
@@ -32,7 +32,7 @@ const ProtectedRoute = ({ children }) => {
 const PublicOnlyRoute = ({ children }) => {
   const { user, loading } = useAuth();
   if (loading) return null;
-  if (user) return <Navigate to="/" replace />;
+  if (user) return <Navigate to="/dashboard" replace />;
   return children;
 };
 
@@ -62,6 +62,14 @@ const App = () => {
                   }
                 />
                 <Route
+                  path="/dashboard"
+                  element={
+                    <ProtectedRoute>
+                      <DashboardPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
                   path="/receive/:sessionId"
                   element={
                     <ProtectedRoute>
@@ -69,7 +77,7 @@ const App = () => {
                     </ProtectedRoute>
                   }
                 />
-                <Route path="*" element={<Navigate to="/" replace />} />
+                <Route path="*" element={<Navigate to="/dashboard" replace />} />
               </Routes>
             </main>
           </div>

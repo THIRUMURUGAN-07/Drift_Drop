@@ -9,9 +9,9 @@ A production-ready MERN + WebRTC web application for **end-to-end encrypted, pee
 - **Zero Server Payload Buffering:** Strict separation between Control Plane (MERN + Socket.IO) and Data Plane (WebRTC `RTCDataChannel`). File bytes never touch Node.js or MongoDB.
 - **Encrypted Auth Payloads (`RSA-OAEP`):** Login and registration credentials are encrypted in the browser against the server's ephemeral 2048-bit `RSA-OAEP` (`SHA-256`) public key (`/api/auth/public-key`) before transmission, hiding plaintext credentials in browser DevTools Network logs.
 - **Strict 3rd-Party Room Isolation & Anti-Tampering:** Each transfer session generates a 32-byte `roomAccessToken` stored as a `SHA-256` digest (`roomTokenHash`) and passed solely inside the `#key=...&token=...` URL fragment. Joining locks the room permanently (`isLocked: true`) to the two authenticated peers and binds every Socket.IO signaling event to both `socket.user.id` and `socket.id`.
-- **256 KB Pipelined Chunking & Backpressure Control:** Streams files via `File.slice()` in `262,144`-byte (`256 KB`) chunks with 2-chunk lookahead pipelining, `waitForChannelOpen` synchronization, `4 MB` `bufferedAmountLowThreshold`, and a `16 MB` max buffer cap so multi-GB transfers remain fast and memory-safe.
-- **Mid-Transfer Cancel & Bidirectional Same-Room Transfers:** Both sender and receiver can cancel at any time (`CANCELLED` state, discarding partial disk writes) or exchange new file batches (including `Ctrl+V` clipboard paste) back and forth inside the same locked room without scanning a new QR code.
-- **Persistent Global Session & Watchdog Telemetry:** `TransferContext` keeps active WebRTC transfers alive across page navigation (`Active Session Banner`), displaying a 5-stage stepper, 1-decimal progress, Elapsed/ETA metrics, 20s connection / 15s stall watchdogs, and a timestamped Live Session Log.
+- **Indexed Pipelined Chunking & Backpressure Control:** Streams files via `File.slice()` in SCTP-safe `240 KB` (`245,760`-byte) chunks framed with `[4-byte Big-Endian packetIndex | 12-byte IV | ciphertext]`, 2-chunk lookahead pipelining, `waitForChannelOpen` synchronization, `4 MB` `bufferedAmountLowThreshold`, and a `16 MB` max buffer cap so multi-GB transfers remain fast, strictly ordered, and memory-safe.
+- **Mid-Transfer Cancel, Leave Room & Bidirectional Transfers:** Both sender and receiver can cancel at any time (`CANCELLED` state, discarding partial disk writes), cleanly exit via unified `closeAndLeaveRoom()` (redirecting receivers straight to `/dashboard`), or exchange new file batches (including `Ctrl+V` clipboard paste) back and forth inside the same locked room.
+- **Minimalist Monochrome Black & White UI:** Pure `#000000` canvas, `#0A0A0A` / `#111111` matte carbon cards (`1px solid #262626`), `#FFFFFF` primary controls, custom monochrome geometric SVG brand mark (`favicon.svg`), 5-stage progress stepper, Elapsed/ETA metrics, and live session telemetry.
 - **Direct-to-Disk Streaming & Integrity Verification:** Uses `window.showSaveFilePicker` / `window.showDirectoryPicker` (with Blob fallback) and incremental full-file `SHA-256` verification before logging final `COMPLETED` receipt acknowledgment in MongoDB.
 
 ---
@@ -24,7 +24,7 @@ flowchart LR
         S_AUTH["RSA-OAEP Auth Payload Encryption"]
         S_UI["React UI + TransferContext + QR Generator"]
         S_CRYPTO["Web Crypto AES-256-GCM + SHA-256"]
-        S_CHUNK["256 KB Pipelined Chunker (4 MB / 16 MB Backpressure)"]
+        S_CHUNK["240 KB Indexed Pipelined Chunker (SCTP-Safe)"]
         S_RTC["Bidirectional RTCDataChannel"]
         S_UI --> S_CRYPTO --> S_CHUNK --> S_RTC
     end
@@ -48,7 +48,7 @@ flowchart LR
     S_AUTH -->|"Encrypted {encryptedPayload}"| API
     S_UI <-->|"HS256 JWT, Metadata, SDP/ICE, Batch/Cancel, ACK"| Control
     R_UI <-->|"HS256 JWT + RoomToken, Accept/Reject/Cancel, ACK"| Control
-    S_RTC <==>|"Encrypted 256 KB Binary Frames (STUN / TURN)"| R_RTC
+    S_RTC <==>|"Indexed Encrypted Binary Frames (STUN / TURN)"| R_RTC
 ```
 
 ---
@@ -104,7 +104,7 @@ Drift_Drop/
     ├── vite.config.js
     ├── index.html
     ├── public/
-    │   ├── driftdrop-logo.jpeg
+    │   ├── favicon.svg
     │   ├── robots.txt
     │   └── site.webmanifest
     └── src/
@@ -187,6 +187,10 @@ VITE_TURN_PASS=
 
 5. Open `http://localhost:5173` in two browser windows (normal + incognito with two accounts) to test end-to-end encrypted bidirectional P2P transfers.
 6. Health check endpoint: `GET http://localhost:5000/api/health`.
+
+### Troubleshooting Notes
+- **File Integrity Verification Mismatch:** Ensure both peers are running the latest build so binary packets include the 4-byte `packetIndex` header and respect the peer's SCTP `maxMessageSize`.
+- **Camera QR Scanner / Web Crypto:** Camera scanning and `window.crypto.subtle` require `https://` in production (or `http://localhost` in local dev). Use the encrypted share link paste box if testing without HTTPS on a LAN IP.
 
 ---
 
