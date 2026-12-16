@@ -1,5 +1,6 @@
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
+import { getPublicKeySpkiBase64 } from '../utils/payloadCrypto.js';
 
 const signToken = (user) => {
   const secret = process.env.JWT_SECRET;
@@ -98,6 +99,13 @@ export const login = async (req, res, next) => {
   } catch (error) {
     return next(error);
   }
+};
+
+export const getPublicKey = (req, res) => {
+  return res.status(200).json({
+    success: true,
+    publicKeySpki: getPublicKeySpkiBase64(),
+  });
 };
 
 export const getMe = async (req, res) => {

@@ -45,6 +45,20 @@ const transferLogSchema = new mongoose.Schema(
       ref: 'User',
       default: null,
     },
+    batchSender: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    roomTokenHash: {
+      type: String,
+      required: true,
+      select: false,
+    },
+    isLocked: {
+      type: Boolean,
+      default: false,
+    },
     files: {
       type: [fileMetaSchema],
       required: true,
@@ -60,7 +74,7 @@ const transferLogSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['PENDING_ACCEPT', 'IN_PROGRESS', 'COMPLETED', 'REJECTED', 'FAILED'],
+      enum: ['PENDING_ACCEPT', 'IN_PROGRESS', 'COMPLETED', 'REJECTED', 'FAILED', 'CANCELLED'],
       default: 'PENDING_ACCEPT',
     },
     acknowledgedAt: {

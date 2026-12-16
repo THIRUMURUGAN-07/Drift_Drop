@@ -6,6 +6,7 @@ export const ALLOWED_STATUSES = [
   'COMPLETED',
   'REJECTED',
   'FAILED',
+  'CANCELLED',
 ];
 
 export const createTransferValidator = [

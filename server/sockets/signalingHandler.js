@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import User from '../models/User.js';
 import TransferLog from '../models/TransferLog.js';
 import { verifyToken } from '../middlewares/authMiddleware.js';
@@ -5,9 +6,19 @@ import { verifyToken } from '../middlewares/authMiddleware.js';
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const VALID_ROLES = new Set(['sender', 'receiver']);
 const SOCKET_WINDOW_MS = 10_000;
-const SOCKET_MAX_EVENTS_PER_WINDOW = 80;
+const SOCKET_MAX_EVENTS_PER_WINDOW = 100;
 
 const isValidSessionId = (id) => typeof id === 'string' && UUID_REGEX.test(id);
+
+const hashRoomToken = (token) =>
+  crypto.createHash('sha256').update(String(token || '')).digest('hex');
+
+const safeHashEqual = (aHex, bHex) => {
+  if (typeof aHex !== 'string' || typeof bHex !== 'string' || aHex.length !== bHex.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(Buffer.from(aHex, 'hex'), Buffer.from(bHex, 'hex'));
+};
 
 const isValidSdp = (sdp) =>
   Boolean(
@@ -17,7 +28,7 @@ const isValidSdp = (sdp) =>
       (sdp.type === 'offer' || sdp.type === 'answer') &&
       typeof sdp.sdp === 'string' &&
       sdp.sdp.length > 0 &&
-      sdp.sdp.length <= 32768
+      sdp.sdp.length <= 65536
   );
 
 const isValidCandidate = (candidate) =>
@@ -28,6 +39,15 @@ const isValidCandidate = (candidate) =>
       typeof candidate.candidate === 'string' &&
       candidate.candidate.length <= 2048
   );
+
+const sanitizeFileName = (rawName) => {
+  const cleaned = String(rawName || 'file')
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/[/\\]+/g, '_')
+    .replace(/\.\.+/g, '.')
+    .trim();
+  return (cleaned || 'file').slice(0, 255);
+};
 
 const checkSocketRateLimit = (socket) => {
   const now = Date.now();
@@ -66,6 +86,9 @@ const emitTransferLogUpdated = async (io, transferId) => {
 };
 
 const registerSignalingHandler = (io) => {
+  // In-memory strict binding of active socketIds and userIds per locked room
+  const activeRooms = new Map();
+
   // Authenticate every Socket.IO handshake via pinned HS256 JWT verification
   io.use(async (socket, next) => {
     try {
@@ -92,41 +115,74 @@ const registerSignalingHandler = (io) => {
   });
 
   io.on('connection', (socket) => {
-    // Join personal user room so Transfer Logs sync automatically across open tabs
     socket.join(`user:${socket.user.id}`);
 
     const guardPayload = (payload, ack) => {
       if (!checkSocketRateLimit(socket)) {
-        socket.emit('room-error', { message: 'Signaling rate limit exceeded. Slow down.' });
+        socket.emit('room-error', { status: 429, message: 'Signaling rate limit exceeded. Slow down.' });
         if (typeof ack === 'function') ack({ ok: false, message: 'Rate limit exceeded' });
         return false;
       }
       if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-        socket.emit('room-error', { message: 'Invalid signaling payload' });
+        socket.emit('room-error', { status: 400, message: 'Invalid signaling payload' });
         if (typeof ack === 'function') ack({ ok: false, message: 'Invalid payload' });
         return false;
       }
       return true;
     };
 
+    /**
+     * Strict 3rd-party anti-interruption guard: verifies BOTH socket.user.id AND socket.id
+     * match one of the two bound room participants.
+     */
+    const assertBoundParticipant = (sessionId, ack) => {
+      if (!isValidSessionId(sessionId) || socket.data.sessionId !== sessionId) {
+        socket.emit('room-error', { status: 403, message: '403 Unauthorized Room Access' });
+        if (typeof ack === 'function') ack({ ok: false, status: 403, message: '403 Unauthorized Room Access' });
+        return null;
+      }
+
+      const room = activeRooms.get(sessionId);
+      if (!room) {
+        socket.emit('room-error', { status: 403, message: '403 Unauthorized Room Access' });
+        if (typeof ack === 'function') ack({ ok: false, status: 403, message: '403 Unauthorized Room Access' });
+        return null;
+      }
+
+      const isBoundSender =
+        socket.user.id === room.senderId && socket.id === room.senderSocketId;
+      const isBoundReceiver =
+        room.receiverId &&
+        socket.user.id === room.receiverId &&
+        socket.id === room.receiverSocketId;
+
+      if (!isBoundSender && !isBoundReceiver) {
+        socket.emit('room-error', { status: 403, message: '403 Unauthorized Room Access' });
+        if (typeof ack === 'function') ack({ ok: false, status: 403, message: '403 Unauthorized Room Access' });
+        return null;
+      }
+
+      return { room, isBoundSender, isBoundReceiver };
+    };
+
     socket.on('join-room', async (payload, ack) => {
       if (!guardPayload(payload, ack)) return;
-      const { sessionId, role } = payload;
+      const { sessionId, role, roomAccessToken } = payload;
 
       try {
         if (!isValidSessionId(sessionId) || !VALID_ROLES.has(role)) {
-          socket.emit('room-error', { message: 'Invalid transfer sessionId or role' });
+          socket.emit('room-error', { status: 400, message: 'Invalid transfer sessionId or role' });
           if (typeof ack === 'function') ack({ ok: false, message: 'Invalid sessionId or role' });
           return;
         }
 
         const transfer = await TransferLog.findOne({ sessionId })
-          .select('-__v')
+          .select('+roomTokenHash -__v')
           .populate('sender', 'username')
           .populate('receiver', 'username');
 
         if (!transfer) {
-          socket.emit('room-error', { message: 'Transfer session does not exist' });
+          socket.emit('room-error', { status: 404, message: 'Transfer session does not exist' });
           if (typeof ack === 'function') ack({ ok: false, message: 'Session not found' });
           return;
         }
@@ -134,36 +190,86 @@ const registerSignalingHandler = (io) => {
         const senderId = transfer.sender?._id?.toString();
         const existingReceiverId = transfer.receiver?._id?.toString();
 
-        if (role === 'sender' && senderId !== socket.user.id) {
-          socket.emit('room-error', { message: 'Unauthorized sender for this session' });
-          if (typeof ack === 'function') ack({ ok: false, message: 'Unauthorized' });
-          return;
+        let room = activeRooms.get(sessionId);
+        if (!room) {
+          room = {
+            senderId,
+            senderSocketId: null,
+            receiverId: existingReceiverId || null,
+            receiverSocketId: null,
+            batchSenderId: transfer.batchSender?.toString() || senderId,
+          };
+          activeRooms.set(sessionId, room);
+        }
+
+        if (role === 'sender') {
+          if (senderId !== socket.user.id) {
+            socket.emit('room-error', { status: 403, message: '403 Unauthorized Room Access' });
+            if (typeof ack === 'function') ack({ ok: false, status: 403, message: '403 Unauthorized Room Access' });
+            return;
+          }
+          room.senderSocketId = socket.id;
         }
 
         if (role === 'receiver') {
           if (senderId === socket.user.id) {
             socket.emit('room-error', {
-              message: 'You cannot receive your own transfer session on the same account',
+              status: 403,
+              message: '403 Unauthorized Room Access: sender cannot join as receiver',
             });
-            if (typeof ack === 'function') ack({ ok: false, message: 'Sender cannot act as receiver' });
+            if (typeof ack === 'function') ack({ ok: false, status: 403, message: '403 Unauthorized Room Access' });
             return;
           }
 
-          if (existingReceiverId && existingReceiverId !== socket.user.id) {
+          if (transfer.isLocked && existingReceiverId && existingReceiverId !== socket.user.id) {
             socket.emit('room-error', {
-              message: 'This transfer session is already claimed by another receiver',
+              status: 403,
+              message: '403 Unauthorized Room Access: room is locked to its paired peers',
             });
-            if (typeof ack === 'function') ack({ ok: false, message: 'Session already claimed' });
+            if (typeof ack === 'function') ack({ ok: false, status: 403, message: '403 Unauthorized Room Access' });
             return;
           }
+
+          if (typeof roomAccessToken !== 'string' || !roomAccessToken.trim()) {
+            socket.emit('room-error', {
+              status: 403,
+              message: '403 Unauthorized Room Access: missing room access token',
+            });
+            if (typeof ack === 'function') ack({ ok: false, status: 403, message: '403 Unauthorized Room Access' });
+            return;
+          }
+
+          const providedHash = hashRoomToken(roomAccessToken);
+          if (!safeHashEqual(providedHash, transfer.roomTokenHash)) {
+            socket.emit('room-error', {
+              status: 403,
+              message: '403 Unauthorized Room Access: invalid room access token',
+            });
+            if (typeof ack === 'function') ack({ ok: false, status: 403, message: '403 Unauthorized Room Access' });
+            return;
+          }
+
+          // Bind receiver permanently and lock the room against any 3rd user
+          if (!transfer.isLocked || !existingReceiverId) {
+            transfer.receiver = socket.user.id;
+            transfer.isLocked = true;
+            await transfer.save();
+            await transfer.populate('receiver', 'username');
+            await emitTransferLogUpdated(io, transfer._id);
+          }
+
+          room.receiverId = socket.user.id;
+          room.receiverSocketId = socket.id;
         }
 
-        // Enforce strict maximum of 2 distinct peers per signaling room
+        // Enforce strict max 2 peers in the Socket.IO room
         const roomSockets = await io.in(sessionId).fetchSockets();
-        const otherSockets = roomSockets.filter((s) => s.id !== socket.id);
-        if (otherSockets.length >= 2) {
-          socket.emit('room-error', { message: 'Transfer room is full (maximum 2 peers)' });
-          if (typeof ack === 'function') ack({ ok: false, message: 'Room full' });
+        const otherPeerSockets = roomSockets.filter(
+          (s) => s.id !== socket.id && s.user?.id !== socket.user.id
+        );
+        if (otherPeerSockets.length >= 2) {
+          socket.emit('room-error', { status: 403, message: '403 Unauthorized Room Access: room full' });
+          if (typeof ack === 'function') ack({ ok: false, status: 403, message: 'Room full' });
           return;
         }
 
@@ -171,24 +277,20 @@ const registerSignalingHandler = (io) => {
         socket.data.sessionId = sessionId;
         socket.data.role = role;
 
-        if (role === 'receiver' && !existingReceiverId) {
-          transfer.receiver = socket.user.id;
-          await transfer.save();
-          await transfer.populate('receiver', 'username');
-          await emitTransferLogUpdated(io, transfer._id);
-        }
+        const cleanTransfer = {
+          sessionId: transfer.sessionId,
+          sender: transfer.sender,
+          receiver: transfer.receiver,
+          isLocked: transfer.isLocked,
+          files: transfer.files,
+          totalSize: transfer.totalSize,
+          status: transfer.status,
+        };
 
         socket.emit('room-joined', {
           sessionId,
           role,
-          transfer: {
-            sessionId: transfer.sessionId,
-            sender: transfer.sender,
-            receiver: transfer.receiver,
-            files: transfer.files,
-            totalSize: transfer.totalSize,
-            status: transfer.status,
-          },
+          transfer: cleanTransfer,
         });
 
         socket.to(sessionId).emit('peer-joined', {
@@ -198,9 +300,9 @@ const registerSignalingHandler = (io) => {
           socketId: socket.id,
         });
 
-        if (typeof ack === 'function') ack({ ok: true });
+        if (typeof ack === 'function') ack({ ok: true, transfer: cleanTransfer });
       } catch {
-        socket.emit('room-error', { message: 'Failed to join transfer room' });
+        socket.emit('room-error', { status: 500, message: 'Failed to join transfer room' });
         if (typeof ack === 'function') ack({ ok: false, message: 'Failed to join room' });
       }
     });
@@ -209,34 +311,35 @@ const registerSignalingHandler = (io) => {
       if (!guardPayload(payload, ack)) return;
       const { sessionId } = payload;
 
-      try {
-        if (!isValidSessionId(sessionId) || socket.data.sessionId !== sessionId) {
-          socket.emit('room-error', { message: 'Join the transfer room before accepting' });
-          if (typeof ack === 'function') ack({ ok: false, message: 'Unauthorized room action' });
-          return;
-        }
+      const auth = assertBoundParticipant(sessionId, ack);
+      if (!auth) return;
 
+      if (socket.user.id === auth.room.batchSenderId) {
+        socket.emit('room-error', {
+          status: 403,
+          message: 'Batch sender cannot acknowledge receipt of their own transfer',
+        });
+        if (typeof ack === 'function') ack({ ok: false, message: 'Unauthorized' });
+        return;
+      }
+
+      if (socket.user.id === auth.room.batchSenderId) {
+        socket.emit('room-error', { status: 403, message: 'Batch sender cannot accept their own transfer' });
+        if (typeof ack === 'function') ack({ ok: false, message: 'Batch sender cannot accept' });
+        return;
+      }
+
+      try {
         const transfer = await TransferLog.findOne({ sessionId });
         if (!transfer) {
-          socket.emit('room-error', { message: 'Transfer session not found' });
+          socket.emit('room-error', { status: 404, message: 'Transfer session not found' });
           if (typeof ack === 'function') ack({ ok: false, message: 'Session not found' });
-          return;
-        }
-
-        if (transfer.sender.toString() === socket.user.id) {
-          socket.emit('room-error', { message: 'Sender cannot accept their own transfer session' });
-          if (typeof ack === 'function') ack({ ok: false, message: 'Sender cannot accept' });
-          return;
-        }
-
-        if (transfer.receiver && transfer.receiver.toString() !== socket.user.id) {
-          socket.emit('room-error', { message: 'Not authorized to accept this transfer' });
-          if (typeof ack === 'function') ack({ ok: false, message: 'Unauthorized' });
           return;
         }
 
         if (transfer.status === 'REJECTED' || transfer.status === 'COMPLETED') {
           socket.emit('room-error', {
+            status: 400,
             message: `Cannot accept transfer in state ${transfer.status}`,
           });
           if (typeof ack === 'function') ack({ ok: false, message: 'Invalid state' });
@@ -245,7 +348,7 @@ const registerSignalingHandler = (io) => {
 
         const updated = await TransferLog.findOneAndUpdate(
           { sessionId },
-          { $set: { receiver: socket.user.id, status: 'IN_PROGRESS' } },
+          { $set: { status: 'IN_PROGRESS' } },
           { new: true }
         );
 
@@ -259,7 +362,7 @@ const registerSignalingHandler = (io) => {
 
         if (typeof ack === 'function') ack({ ok: true, status: updated.status });
       } catch {
-        socket.emit('room-error', { message: 'Failed to accept transfer' });
+        socket.emit('room-error', { status: 500, message: 'Failed to accept transfer' });
         if (typeof ack === 'function') ack({ ok: false, message: 'Failed to accept' });
       }
     };
@@ -268,32 +371,25 @@ const registerSignalingHandler = (io) => {
       if (!guardPayload(payload, ack)) return;
       const { sessionId, reason } = payload;
 
+      const auth = assertBoundParticipant(sessionId, ack);
+      if (!auth) return;
+
+      if (socket.user.id === auth.room.batchSenderId) {
+        socket.emit('room-error', {
+          status: 403,
+          message: 'Batch sender cannot acknowledge receipt of their own transfer',
+        });
+        if (typeof ack === 'function') ack({ ok: false, message: 'Unauthorized' });
+        return;
+      }
+
+      if (socket.user.id === auth.room.batchSenderId) {
+        socket.emit('room-error', { status: 403, message: 'Batch sender cannot decline their own transfer' });
+        if (typeof ack === 'function') ack({ ok: false, message: 'Unauthorized' });
+        return;
+      }
+
       try {
-        if (!isValidSessionId(sessionId) || socket.data.sessionId !== sessionId) {
-          socket.emit('room-error', { message: 'Join the transfer room before declining' });
-          if (typeof ack === 'function') ack({ ok: false, message: 'Unauthorized room action' });
-          return;
-        }
-
-        const transfer = await TransferLog.findOne({ sessionId });
-        if (!transfer) {
-          socket.emit('room-error', { message: 'Transfer session not found' });
-          if (typeof ack === 'function') ack({ ok: false, message: 'Session not found' });
-          return;
-        }
-
-        if (transfer.sender.toString() === socket.user.id) {
-          socket.emit('room-error', { message: 'Sender cannot decline their own transfer' });
-          if (typeof ack === 'function') ack({ ok: false, message: 'Unauthorized' });
-          return;
-        }
-
-        if (transfer.receiver && transfer.receiver.toString() !== socket.user.id) {
-          socket.emit('room-error', { message: 'Not authorized to decline this transfer' });
-          if (typeof ack === 'function') ack({ ok: false, message: 'Unauthorized' });
-          return;
-        }
-
         const safeReason =
           typeof reason === 'string' && reason.trim()
             ? reason.trim().slice(0, 200)
@@ -301,7 +397,7 @@ const registerSignalingHandler = (io) => {
 
         const updated = await TransferLog.findOneAndUpdate(
           { sessionId },
-          { $set: { receiver: socket.user.id, status: 'REJECTED' } },
+          { $set: { status: 'REJECTED' } },
           { new: true }
         );
 
@@ -316,18 +412,138 @@ const registerSignalingHandler = (io) => {
 
         if (typeof ack === 'function') ack({ ok: true, status: updated.status });
       } catch {
-        socket.emit('room-error', { message: 'Failed to decline transfer' });
+        socket.emit('room-error', { status: 500, message: 'Failed to decline transfer' });
         if (typeof ack === 'function') ack({ ok: false, message: 'Failed to decline' });
+      }
+    };
+
+    const handleCancel = async (payload, ack) => {
+      if (!guardPayload(payload, ack)) return;
+      const { sessionId, reason } = payload;
+
+      const auth = assertBoundParticipant(sessionId, ack);
+      if (!auth) return;
+
+      if (socket.user.id === auth.room.batchSenderId) {
+        socket.emit('room-error', {
+          status: 403,
+          message: 'Batch sender cannot acknowledge receipt of their own transfer',
+        });
+        if (typeof ack === 'function') ack({ ok: false, message: 'Unauthorized' });
+        return;
+      }
+
+      try {
+        const transfer = await TransferLog.findOne({ sessionId });
+        if (!transfer) return;
+
+        const safeReason =
+          typeof reason === 'string' && reason.trim()
+            ? reason.trim().slice(0, 200)
+            : `Cancelled by @${socket.user.username}`;
+
+        if (transfer.status !== 'COMPLETED' && transfer.status !== 'REJECTED') {
+          transfer.status = 'CANCELLED';
+          await transfer.save();
+          await emitTransferLogUpdated(io, transfer._id);
+        }
+
+        io.to(sessionId).emit('transfer-cancelled', {
+          sessionId,
+          by: { id: socket.user.id, username: socket.user.username },
+          reason: safeReason,
+          status: 'CANCELLED',
+        });
+
+        if (typeof ack === 'function') ack({ ok: true, status: 'CANCELLED' });
+      } catch {
+        socket.emit('room-error', { status: 500, message: 'Failed to cancel transfer' });
+        if (typeof ack === 'function') ack({ ok: false, message: 'Failed to cancel' });
+      }
+    };
+
+    const handleNewBatchOffer = async (payload, ack) => {
+      if (!guardPayload(payload, ack)) return;
+      const { sessionId, batchId, files, channelLabel } = payload;
+
+      const auth = assertBoundParticipant(sessionId, ack);
+      if (!auth) return;
+
+      if (socket.user.id === auth.room.batchSenderId) {
+        socket.emit('room-error', {
+          status: 403,
+          message: 'Batch sender cannot acknowledge receipt of their own transfer',
+        });
+        if (typeof ack === 'function') ack({ ok: false, message: 'Unauthorized' });
+        return;
+      }
+
+      if (!Array.isArray(files) || files.length === 0 || files.length > 100 || typeof channelLabel !== 'string') {
+        if (typeof ack === 'function') ack({ ok: false, message: 'Invalid batch metadata' });
+        return;
+      }
+
+      try {
+        const sanitizedFiles = files.map((f) => ({
+          fileName: sanitizeFileName(f.fileName),
+          fileSize: Number(f.fileSize),
+          mimeType: String(f.mimeType || 'application/octet-stream').slice(0, 120),
+          sha256Hash: String(f.sha256Hash || '').toLowerCase(),
+        }));
+
+        if (
+          sanitizedFiles.some(
+            (f) => !Number.isFinite(f.fileSize) || f.fileSize <= 0 || !/^[a-f0-9]{64}$/.test(f.sha256Hash)
+          )
+        ) {
+          if (typeof ack === 'function') ack({ ok: false, message: 'Invalid file integrity metadata' });
+          return;
+        }
+
+        const totalSize = sanitizedFiles.reduce((acc, f) => acc + f.fileSize, 0);
+
+        auth.room.batchSenderId = socket.user.id;
+
+        const updated = await TransferLog.findOneAndUpdate(
+          { sessionId },
+          {
+            $set: {
+              batchSender: socket.user.id,
+              files: sanitizedFiles,
+              totalSize,
+              status: 'IN_PROGRESS',
+            },
+          },
+          { new: true }
+        );
+
+        await emitTransferLogUpdated(io, updated._id);
+
+        socket.to(sessionId).emit('new-batch-offer', {
+          sessionId,
+          batchId: String(batchId || Date.now()),
+          channelLabel: channelLabel.slice(0, 80),
+          files: sanitizedFiles,
+          totalSize,
+          from: { id: socket.user.id, username: socket.user.username },
+        });
+
+        if (typeof ack === 'function') ack({ ok: true });
+      } catch {
+        if (typeof ack === 'function') ack({ ok: false, message: 'Failed to announce new batch' });
       }
     };
 
     const handleOffer = (payload) => {
       if (!guardPayload(payload)) return;
       const { sessionId, sdp } = payload;
-      if (!isValidSessionId(sessionId) || socket.data.sessionId !== sessionId || !isValidSdp(sdp)) {
-        return;
-      }
-      const eventPayload = { sessionId, sdp, from: { id: socket.user.id, username: socket.user.username } };
+      if (!assertBoundParticipant(sessionId) || !isValidSdp(sdp)) return;
+
+      const eventPayload = {
+        sessionId,
+        sdp,
+        from: { id: socket.user.id, username: socket.user.username },
+      };
       socket.to(sessionId).emit('offer', eventPayload);
       socket.to(sessionId).emit('webrtc-offer', eventPayload);
     };
@@ -335,10 +551,13 @@ const registerSignalingHandler = (io) => {
     const handleAnswer = (payload) => {
       if (!guardPayload(payload)) return;
       const { sessionId, sdp } = payload;
-      if (!isValidSessionId(sessionId) || socket.data.sessionId !== sessionId || !isValidSdp(sdp)) {
-        return;
-      }
-      const eventPayload = { sessionId, sdp, from: { id: socket.user.id, username: socket.user.username } };
+      if (!assertBoundParticipant(sessionId) || !isValidSdp(sdp)) return;
+
+      const eventPayload = {
+        sessionId,
+        sdp,
+        from: { id: socket.user.id, username: socket.user.username },
+      };
       socket.to(sessionId).emit('answer', eventPayload);
       socket.to(sessionId).emit('webrtc-answer', eventPayload);
     };
@@ -346,13 +565,8 @@ const registerSignalingHandler = (io) => {
     const handleIceCandidate = (payload) => {
       if (!guardPayload(payload)) return;
       const { sessionId, candidate } = payload;
-      if (
-        !isValidSessionId(sessionId) ||
-        socket.data.sessionId !== sessionId ||
-        !isValidCandidate(candidate)
-      ) {
-        return;
-      }
+      if (!assertBoundParticipant(sessionId) || !isValidCandidate(candidate)) return;
+
       const eventPayload = {
         sessionId,
         candidate,
@@ -366,42 +580,35 @@ const registerSignalingHandler = (io) => {
       if (!guardPayload(payload, ack)) return;
       const { sessionId, verified = true } = payload;
 
-      try {
-        if (
-          !isValidSessionId(sessionId) ||
-          socket.data.sessionId !== sessionId ||
-          typeof verified !== 'boolean'
-        ) {
-          socket.emit('room-error', { message: 'Invalid acknowledgment payload' });
-          if (typeof ack === 'function') ack({ ok: false, message: 'Invalid payload' });
-          return;
-        }
+      const auth = assertBoundParticipant(sessionId, ack);
+      if (!auth) return;
 
+      if (socket.user.id === auth.room.batchSenderId) {
+        socket.emit('room-error', {
+          status: 403,
+          message: 'Batch sender cannot acknowledge receipt of their own transfer',
+        });
+        if (typeof ack === 'function') ack({ ok: false, message: 'Unauthorized' });
+        return;
+      }
+
+      if (typeof verified !== 'boolean') {
+        socket.emit('room-error', { status: 400, message: 'Invalid acknowledgment payload' });
+        if (typeof ack === 'function') ack({ ok: false, message: 'Invalid payload' });
+        return;
+      }
+
+      try {
         const transfer = await TransferLog.findOne({ sessionId });
         if (!transfer) {
-          socket.emit('room-error', { message: 'Transfer session not found' });
+          socket.emit('room-error', { status: 404, message: 'Transfer session not found' });
           if (typeof ack === 'function') ack({ ok: false, message: 'Session not found' });
-          return;
-        }
-
-        if (transfer.sender.toString() === socket.user.id) {
-          socket.emit('room-error', {
-            message: 'Sender cannot acknowledge receipt of their own transfer',
-          });
-          if (typeof ack === 'function') ack({ ok: false, message: 'Sender cannot acknowledge' });
-          return;
-        }
-
-        if (transfer.receiver && transfer.receiver.toString() !== socket.user.id) {
-          socket.emit('room-error', { message: 'Unauthorized acknowledgment attempt' });
-          if (typeof ack === 'function') ack({ ok: false, message: 'Unauthorized' });
           return;
         }
 
         const now = new Date();
         const nextStatus = verified ? 'COMPLETED' : 'FAILED';
         const updateDoc = {
-          receiver: socket.user.id,
           status: nextStatus,
           acknowledgedAt: now,
         };
@@ -427,17 +634,19 @@ const registerSignalingHandler = (io) => {
 
         if (typeof ack === 'function') ack({ ok: true, status: updated.status });
       } catch {
-        socket.emit('room-error', { message: 'Failed to log transfer acknowledgment' });
+        socket.emit('room-error', { status: 500, message: 'Failed to log transfer acknowledgment' });
         if (typeof ack === 'function') ack({ ok: false, message: 'Failed to acknowledge' });
       }
     };
 
-    // Register canonical and legacy-compatible event names
     socket.on('accept-transfer', handleAccept);
     socket.on('transfer-accept', handleAccept);
 
     socket.on('reject-transfer', handleReject);
     socket.on('transfer-reject', handleReject);
+
+    socket.on('cancel-transfer', handleCancel);
+    socket.on('new-batch-offer', handleNewBatchOffer);
 
     socket.on('offer', handleOffer);
     socket.on('webrtc-offer', handleOffer);
@@ -454,17 +663,17 @@ const registerSignalingHandler = (io) => {
     socket.on('transfer-failed', async (payload) => {
       if (!guardPayload(payload)) return;
       const { sessionId, reason } = payload;
-      if (!isValidSessionId(sessionId) || socket.data.sessionId !== sessionId) return;
+      if (!assertBoundParticipant(sessionId)) return;
 
       try {
         const transfer = await TransferLog.findOne({ sessionId });
         if (!transfer) return;
 
-        const isSender = transfer.sender.toString() === socket.user.id;
-        const isReceiver = transfer.receiver?.toString() === socket.user.id;
-        if (!isSender && !isReceiver) return;
-
-        if (transfer.status !== 'COMPLETED' && transfer.status !== 'REJECTED') {
+        if (
+          transfer.status !== 'COMPLETED' &&
+          transfer.status !== 'REJECTED' &&
+          transfer.status !== 'CANCELLED'
+        ) {
           transfer.status = 'FAILED';
           await transfer.save();
           await emitTransferLogUpdated(io, transfer._id);
@@ -481,13 +690,19 @@ const registerSignalingHandler = (io) => {
           status: 'FAILED',
         });
       } catch {
-        socket.emit('room-error', { message: 'Failed to update transfer status' });
+        socket.emit('room-error', { status: 500, message: 'Failed to update transfer status' });
       }
     });
 
     socket.on('disconnect', async () => {
       const { sessionId, role } = socket.data || {};
       if (!sessionId || !isValidSessionId(sessionId)) return;
+
+      const room = activeRooms.get(sessionId);
+      if (room) {
+        if (room.senderSocketId === socket.id) room.senderSocketId = null;
+        if (room.receiverSocketId === socket.id) room.receiverSocketId = null;
+      }
 
       try {
         const transfer = await TransferLog.findOne({ sessionId });

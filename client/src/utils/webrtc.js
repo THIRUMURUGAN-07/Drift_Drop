@@ -28,7 +28,8 @@ export const getIceServers = () => {
 };
 
 /**
- * Manages RTCPeerConnection lifecycle, ICE candidate queuing, and DataChannel setup.
+ * Manages RTCPeerConnection lifecycle, ICE candidate queuing, and bidirectional
+ * multi-batch RTCDataChannel creation.
  */
 export class PeerConnectionManager {
   constructor({ socket, sessionId, role, onDataChannel, onStateChange, onError }) {
@@ -68,25 +69,27 @@ export class PeerConnectionManager {
 
     this.pc.oniceconnectionstatechange = () => {
       if (this.pc.iceConnectionState === 'failed' && this.onError) {
-        this.onError(new Error('ICE connection failed. A TURN relay may be required across strict NATs.'));
+        this.onError(
+          new Error('Direct tunnel could not be established. A TURN relay may be required across strict NATs.')
+        );
       }
     };
 
-    if (this.role === 'receiver') {
-      this.pc.ondatachannel = (event) => {
-        const channel = event.channel;
-        channel.binaryType = 'arraybuffer';
-        this.dataChannel = channel;
-        if (this.onDataChannel) {
-          this.onDataChannel(channel);
-        }
-      };
-    }
+    // Listen for incoming channels on BOTH peers so reverse/bidirectional batches work in the same room
+    this.pc.ondatachannel = (event) => {
+      const channel = event.channel;
+      channel.binaryType = 'arraybuffer';
+      channel.bufferedAmountLowThreshold = BUFFER_LOW_WATER_MARK;
+      this.dataChannel = channel;
+      if (this.onDataChannel) {
+        this.onDataChannel(channel, 'incoming');
+      }
+    };
   }
 
   _bindSocketEvents() {
     this._onOffer = async ({ sessionId, sdp }) => {
-      if (sessionId !== this.sessionId || this.role !== 'receiver') return;
+      if (sessionId !== this.sessionId) return;
       try {
         await this.pc.setRemoteDescription(new RTCSessionDescription(sdp));
         this.remoteDescSet = true;
@@ -104,7 +107,7 @@ export class PeerConnectionManager {
     };
 
     this._onAnswer = async ({ sessionId, sdp }) => {
-      if (sessionId !== this.sessionId || this.role !== 'sender') return;
+      if (sessionId !== this.sessionId) return;
       try {
         await this.pc.setRemoteDescription(new RTCSessionDescription(sdp));
         this.remoteDescSet = true;
@@ -139,20 +142,25 @@ export class PeerConnectionManager {
     }
   }
 
-  async initiateOffer() {
-    if (this.role !== 'sender') {
-      throw new Error('Only the sender initiates the WebRTC offer');
-    }
+  isConnected() {
+    return this.pc && this.pc.connectionState === 'connected';
+  }
 
-    const channel = this.pc.createDataChannel('drift-drop-stream', {
+  openNewDataChannel(label = `drift-drop-stream-${Date.now()}`) {
+    const channel = this.pc.createDataChannel(label, {
       ordered: true,
     });
     channel.binaryType = 'arraybuffer';
     channel.bufferedAmountLowThreshold = BUFFER_LOW_WATER_MARK;
     this.dataChannel = channel;
+    return channel;
+  }
+
+  async initiateOffer(label = 'drift-drop-stream') {
+    const channel = this.openNewDataChannel(label);
 
     if (this.onDataChannel) {
-      this.onDataChannel(channel);
+      this.onDataChannel(channel, 'outgoing');
     }
 
     const offer = await this.pc.createOffer();
@@ -161,6 +169,8 @@ export class PeerConnectionManager {
       sessionId: this.sessionId,
       sdp: this.pc.localDescription,
     });
+
+    return channel;
   }
 
   destroy() {

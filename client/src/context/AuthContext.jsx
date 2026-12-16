@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState } from 'react';
-import api from '../services/api.js';
+import api, { postEncryptedAuth } from '../services/api.js';
 import { disconnectSocket } from '../services/socket.js';
 
 const AuthContext = createContext(null);
@@ -49,7 +49,7 @@ export const AuthProvider = ({ children }) => {
   }, [token]);
 
   const login = async (email, password) => {
-    const { data } = await api.post('/auth/login', { email, password });
+    const { data } = await postEncryptedAuth('/auth/login', { email, password });
     localStorage.setItem('drift_drop_token', data.token);
     localStorage.setItem('drift_drop_user', JSON.stringify(data.user));
     setToken(data.token);
@@ -58,7 +58,7 @@ export const AuthProvider = ({ children }) => {
   };
 
   const register = async (username, email, password) => {
-    const { data } = await api.post('/auth/register', { username, email, password });
+    const { data } = await postEncryptedAuth('/auth/register', { username, email, password });
     localStorage.setItem('drift_drop_token', data.token);
     localStorage.setItem('drift_drop_user', JSON.stringify(data.user));
     setToken(data.token);

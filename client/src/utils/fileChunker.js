@@ -1,8 +1,8 @@
 import { Sha256Hasher, decryptChunk, encryptChunk } from './crypto.js';
 
-export const CHUNK_SIZE = 64 * 1024; // 64 KB
-export const BUFFER_HIGH_WATER_MARK = 4 * 1024 * 1024; // 4 MB backpressure pause threshold
-export const BUFFER_LOW_WATER_MARK = 1 * 1024 * 1024; // 1 MB resume threshold
+export const CHUNK_SIZE = 256 * 1024; // 256 KB
+export const BUFFER_LOW_WATER_MARK = 4 * 1024 * 1024; // 4 MB resume threshold
+export const BUFFER_HIGH_WATER_MARK = 16 * 1024 * 1024; // 16 MB max buffer cap
 
 export const sanitizeFileName = (rawName) => {
   const cleaned = String(rawName || 'received_file')
@@ -22,12 +22,73 @@ export const formatBytes = (bytes) => {
   return `${value.toFixed(idx === 0 ? 0 : 2)} ${units[idx]}`;
 };
 
+export const formatDuration = (seconds) => {
+  if (!Number.isFinite(seconds) || seconds < 0) return '--:--';
+  const total = Math.floor(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  if (mins >= 60) {
+    const hrs = Math.floor(mins / 60);
+    const remMins = mins % 60;
+    return `${hrs}h ${String(remMins).padStart(2, '0')}m`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+};
+
 /**
- * Waits until RTCDataChannel.bufferedAmount drops below the low-water mark
- * so multi-gigabyte streams never exhaust browser RAM.
+ * Waits for an RTCDataChannel to enter 'open' state up to timeoutMs before streaming.
  */
-const waitForBufferDrain = (dataChannel) => {
-  if (dataChannel.bufferedAmount <= BUFFER_HIGH_WATER_MARK) {
+export const waitForChannelOpen = (dataChannel, timeoutMs = 20000) => {
+  if (!dataChannel) {
+    return Promise.reject(new Error('DataChannel instance is missing'));
+  }
+  if (dataChannel.readyState === 'open') {
+    return Promise.resolve();
+  }
+  if (dataChannel.readyState === 'closing' || dataChannel.readyState === 'closed') {
+    return Promise.reject(new Error('DataChannel closed before opening'));
+  }
+
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error('Timed out waiting for peer tunnel to open (20s)'));
+    }, timeoutMs);
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      dataChannel.removeEventListener('open', onOpen);
+      dataChannel.removeEventListener('close', onClose);
+      dataChannel.removeEventListener('error', onError);
+    };
+
+    const onOpen = () => {
+      cleanup();
+      resolve();
+    };
+
+    const onClose = () => {
+      cleanup();
+      reject(new Error('Peer DataChannel closed before opening'));
+    };
+
+    const onError = () => {
+      cleanup();
+      reject(new Error('Peer DataChannel error before opening'));
+    };
+
+    dataChannel.addEventListener('open', onOpen);
+    dataChannel.addEventListener('close', onClose);
+    dataChannel.addEventListener('error', onError);
+  });
+};
+
+/**
+ * Event-driven backpressure guard: pauses reading when bufferedAmount > 16 MB
+ * and resumes when bufferedamountlow fires at <= 4 MB.
+ */
+const waitForBufferDrain = (dataChannel, signal) => {
+  if (dataChannel.bufferedAmount <= BUFFER_HIGH_WATER_MARK || signal?.aborted) {
     return Promise.resolve();
   }
 
@@ -36,6 +97,7 @@ const waitForBufferDrain = (dataChannel) => {
       dataChannel.removeEventListener('bufferedamountlow', onLow);
       dataChannel.removeEventListener('close', onClose);
       dataChannel.removeEventListener('error', onError);
+      if (signal) signal.removeEventListener('abort', onAbort);
     };
 
     const onLow = () => {
@@ -45,20 +107,25 @@ const waitForBufferDrain = (dataChannel) => {
 
     const onClose = () => {
       cleanup();
-      reject(new Error('DataChannel closed while waiting for buffer drain'));
+      reject(new Error('DataChannel closed while draining buffer'));
     };
 
     const onError = () => {
       cleanup();
-      reject(new Error('DataChannel error while draining send buffer'));
+      reject(new Error('DataChannel error while draining buffer'));
+    };
+
+    const onAbort = () => {
+      cleanup();
+      resolve();
     };
 
     dataChannel.bufferedAmountLowThreshold = BUFFER_LOW_WATER_MARK;
     dataChannel.addEventListener('bufferedamountlow', onLow);
     dataChannel.addEventListener('close', onClose);
     dataChannel.addEventListener('error', onError);
+    if (signal) signal.addEventListener('abort', onAbort);
 
-    // Guard against buffer draining before listeners were attached
     if (dataChannel.bufferedAmount <= BUFFER_LOW_WATER_MARK) {
       cleanup();
       resolve();
@@ -66,9 +133,21 @@ const waitForBufferDrain = (dataChannel) => {
   });
 };
 
+const safeSend = (dataChannel, payload, signal) => {
+  if (signal?.aborted || !dataChannel || dataChannel.readyState !== 'open') {
+    return false;
+  }
+  try {
+    dataChannel.send(payload);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /**
- * Streams an array of { file, sha256Hash } entries over an open RTCDataChannel,
- * encrypting every 64 KB slice with AES-256-GCM before transmission.
+ * Streams files using 256 KB chunks with 2-chunk lookahead pipelining so file reading
+ * and encryption overlap with network transmission.
  */
 export const sendFilesOverChannel = async ({
   dataChannel,
@@ -77,6 +156,8 @@ export const sendFilesOverChannel = async ({
   onProgress,
   signal,
 }) => {
+  await waitForChannelOpen(dataChannel, 20000);
+
   const totalBytes = fileEntries.reduce((sum, entry) => sum + entry.file.size, 0);
   const totalChunks = fileEntries.reduce(
     (sum, entry) => sum + Math.max(1, Math.ceil(entry.file.size / CHUNK_SIZE)),
@@ -87,58 +168,91 @@ export const sendFilesOverChannel = async ({
   let chunksSent = 0;
   const startTime = performance.now();
 
+  const prepareEncryptedSlice = async (file, offset) => {
+    const slice = file.slice(offset, offset + CHUNK_SIZE);
+    const plainBuffer = await slice.arrayBuffer();
+    const encryptedFrame = await encryptChunk(aesKey, plainBuffer);
+    return { plainLength: plainBuffer.byteLength, encryptedFrame };
+  };
+
   for (let fileIndex = 0; fileIndex < fileEntries.length; fileIndex += 1) {
     const { file, sha256Hash } = fileEntries[fileIndex];
+    const safeName = sanitizeFileName(file.name);
     const fileTotalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
 
-    if (signal?.aborted) {
-      dataChannel.send(JSON.stringify({ type: 'TRANSFER_ABORT', reason: 'Cancelled by sender' }));
-      throw new Error('Transfer cancelled by sender');
+    if (signal?.aborted || dataChannel.readyState !== 'open') {
+      safeSend(
+        dataChannel,
+        JSON.stringify({ type: 'TRANSFER_ABORT', reason: 'Cancelled by peer' })
+      );
+      return { aborted: true };
     }
 
-    dataChannel.send(
+    const startSent = safeSend(
+      dataChannel,
       JSON.stringify({
         type: 'FILE_START',
         fileIndex,
-        fileName: file.name,
+        fileName: safeName,
         fileSize: file.size,
         mimeType: file.type || 'application/octet-stream',
         sha256Hash,
         totalChunks: fileTotalChunks,
-      })
+      }),
+      signal
     );
+    if (!startSent) return { aborted: true };
 
-    let offset = 0;
-    while (offset < file.size) {
-      if (signal?.aborted) {
-        dataChannel.send(JSON.stringify({ type: 'TRANSFER_ABORT', reason: 'Cancelled by sender' }));
-        throw new Error('Transfer cancelled by sender');
+    // 2-chunk lookahead prefetch queue
+    const pipeline = [];
+    let nextReadOffset = 0;
+
+    const enqueueNext = () => {
+      if (nextReadOffset < file.size && !signal?.aborted) {
+        const currentOffset = nextReadOffset;
+        nextReadOffset += CHUNK_SIZE;
+        pipeline.push(prepareEncryptedSlice(file, currentOffset));
       }
+    };
 
-      if (dataChannel.readyState !== 'open') {
-        throw new Error('Peer DataChannel disconnected during transfer');
+    enqueueNext();
+    enqueueNext();
+
+    while (pipeline.length > 0) {
+      if (signal?.aborted || dataChannel.readyState !== 'open') {
+        break;
       }
 
       if (dataChannel.bufferedAmount > BUFFER_HIGH_WATER_MARK) {
-        await waitForBufferDrain(dataChannel);
+        await waitForBufferDrain(dataChannel, signal);
       }
 
-      const slice = file.slice(offset, offset + CHUNK_SIZE);
-      const plainBuffer = await slice.arrayBuffer();
-      const encryptedFrame = await encryptChunk(aesKey, plainBuffer);
+      if (signal?.aborted || dataChannel.readyState !== 'open') {
+        break;
+      }
 
-      dataChannel.send(encryptedFrame);
+      const { plainLength, encryptedFrame } = await pipeline.shift();
+      enqueueNext();
 
-      offset += plainBuffer.byteLength;
-      bytesSent += plainBuffer.byteLength;
+      if (signal?.aborted || dataChannel.readyState !== 'open') {
+        break;
+      }
+
+      if (!safeSend(dataChannel, encryptedFrame, signal)) {
+        break;
+      }
+
+      bytesSent += plainLength;
       chunksSent += 1;
 
       const elapsedSeconds = Math.max(0.001, (performance.now() - startTime) / 1000);
       const speedMBps = bytesSent / (1024 * 1024) / elapsedSeconds;
+      const bytesPerSec = bytesSent / elapsedSeconds;
+      const etaSeconds = bytesPerSec > 0 ? Math.max(0, (totalBytes - bytesSent) / bytesPerSec) : null;
 
       if (onProgress) {
         onProgress({
-          currentFileName: file.name,
+          currentFileName: safeName,
           currentFileIndex: fileIndex,
           totalFiles: fileEntries.length,
           bytesTransferred: bytesSent,
@@ -147,26 +261,49 @@ export const sendFilesOverChannel = async ({
           totalChunks,
           bufferedAmount: dataChannel.bufferedAmount,
           speedMBps,
+          elapsedSeconds,
+          etaSeconds,
         });
       }
     }
 
-    dataChannel.send(
-      JSON.stringify({
-        type: 'FILE_END',
-        fileIndex,
-        fileName: file.name,
-        sha256Hash,
-      })
-    );
+    if (signal?.aborted || dataChannel.readyState !== 'open') {
+      if (signal?.aborted && dataChannel.readyState === 'open') {
+        try {
+          dataChannel.send(JSON.stringify({ type: 'TRANSFER_ABORT', reason: 'Cancelled by peer' }));
+        } catch {
+          // Ignore send errors when channel closes concurrently
+        }
+      }
+      return { aborted: true };
+    }
+
+    if (
+      !safeSend(
+        dataChannel,
+        JSON.stringify({
+          type: 'FILE_END',
+          fileIndex,
+          fileName: safeName,
+          sha256Hash,
+        }),
+        signal
+      )
+    ) {
+      return { aborted: true };
+    }
   }
 
-  dataChannel.send(
+  safeSend(
+    dataChannel,
     JSON.stringify({
       type: 'TRANSFER_COMPLETE',
       totalFiles: fileEntries.length,
-    })
+    }),
+    signal
   );
+
+  return { aborted: false };
 };
 
 /**
@@ -218,6 +355,7 @@ const triggerBlobDownload = (chunks, fileName, mimeType) => {
 
 /**
  * Attaches a sequential decrypt-hash-write pipeline to an incoming RTCDataChannel.
+ * Returns a controller with abort() so mid-transfer cancels discard partial disk files.
  */
 export const attachReceiverStream = ({
   dataChannel,
@@ -226,6 +364,7 @@ export const attachReceiverStream = ({
   preopenedWriters,
   onProgress,
   onComplete,
+  onCancel,
   onError,
 }) => {
   const totalBytes = expectedFiles.reduce((sum, f) => sum + f.fileSize, 0);
@@ -242,12 +381,33 @@ export const attachReceiverStream = ({
   let activeWriter = null;
   let activeFallbackChunks = null;
   let activeHasher = null;
+  let aborted = false;
   const verificationResults = [];
 
-  // Serialize async decryption + disk writes so out-of-order awaits never corrupt files
   let processingQueue = Promise.resolve();
 
+  const abortAllWriters = async () => {
+    aborted = true;
+    if (activeWriter) {
+      await activeWriter.abort().catch(() => {});
+      activeWriter = null;
+    }
+    if (preopenedWriters) {
+      for (const entry of preopenedWriters.values()) {
+        if (entry?.writable) {
+          await entry.writable.abort().catch(() => {});
+        }
+      }
+      preopenedWriters.clear();
+    }
+    activeFallbackChunks = null;
+    activeFile = null;
+    activeHasher = null;
+  };
+
   const processMessage = async (data) => {
+    if (aborted) return;
+
     if (typeof data === 'string') {
       const control = JSON.parse(data);
 
@@ -278,6 +438,7 @@ export const attachReceiverStream = ({
 
         if (activeWriter) {
           await activeWriter.close();
+          preopenedWriters?.delete(activeFile.fileIndex);
         } else if (activeFallbackChunks) {
           triggerBlobDownload(activeFallbackChunks, activeFile.fileName, activeFile.mimeType);
         }
@@ -312,22 +473,23 @@ export const attachReceiverStream = ({
       }
 
       if (control.type === 'TRANSFER_ABORT') {
-        if (activeWriter) {
-          await activeWriter.abort().catch(() => {});
+        await abortAllWriters();
+        if (onCancel) {
+          onCancel(control.reason || 'Transfer cancelled by peer');
         }
-        throw new Error(control.reason || 'Transfer aborted by sender');
+        return;
       }
       return;
     }
 
-    // Binary encrypted chunk frame
     if (!activeFile || !activeHasher) {
-      throw new Error('Received binary frame outside of an active file transfer');
+      return;
     }
 
     const plainBuffer = await decryptChunk(aesKey, data);
-    const plainBytes = new Uint8Array(plainBuffer);
+    if (aborted) return;
 
+    const plainBytes = new Uint8Array(plainBuffer);
     activeHasher.update(plainBytes);
 
     if (activeWriter) {
@@ -341,6 +503,8 @@ export const attachReceiverStream = ({
 
     const elapsedSeconds = Math.max(0.001, (performance.now() - startTime) / 1000);
     const speedMBps = bytesReceived / (1024 * 1024) / elapsedSeconds;
+    const bytesPerSec = bytesReceived / elapsedSeconds;
+    const etaSeconds = bytesPerSec > 0 ? Math.max(0, (totalBytes - bytesReceived) / bytesPerSec) : null;
 
     if (onProgress) {
       onProgress({
@@ -352,22 +516,27 @@ export const attachReceiverStream = ({
         chunksTransferred: chunksReceived,
         totalChunks,
         speedMBps,
+        elapsedSeconds,
+        etaSeconds,
         storageMode: activeWriter ? 'disk-stream' : 'blob-fallback',
       });
     }
   };
 
   dataChannel.onmessage = (event) => {
+    if (aborted) return;
     processingQueue = processingQueue
       .then(() => processMessage(event.data))
       .catch(async (err) => {
-        if (activeWriter) {
-          await activeWriter.abort().catch(() => {});
-          activeWriter = null;
-        }
+        if (aborted) return;
+        await abortAllWriters();
         if (onError) {
           onError(err);
         }
       });
+  };
+
+  return {
+    abort: abortAllWriters,
   };
 };

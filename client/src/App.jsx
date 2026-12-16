@@ -1,5 +1,6 @@
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext.jsx';
+import { TransferProvider } from './context/TransferContext.jsx';
 import Navbar from './components/Navbar.jsx';
 import AuthPage from './pages/AuthPage.jsx';
 import DashboardPage from './pages/DashboardPage.jsx';
@@ -12,7 +13,7 @@ const ProtectedRoute = ({ children }) => {
   if (loading) {
     return (
       <div className="main-container" style={{ textAlign: 'center', paddingTop: '4rem' }}>
-        <p className="mono" style={{ color: '#86EFAC' }}>
+        <p className="mono" style={{ color: '#7DD3FC' }}>
           INITIALIZING ENCRYPTED SESSION…
         </p>
       </div>
@@ -20,7 +21,7 @@ const ProtectedRoute = ({ children }) => {
   }
 
   if (!user) {
-    // Preserve full path + #key= URL fragment when redirecting via QR/share link
+    // Preserve full path + #key=&token= URL fragment when redirecting via QR/share link
     const fullTarget = `${location.pathname}${location.search}${location.hash}`;
     return <Navigate to="/auth" replace state={{ from: fullTarget }} />;
   }
@@ -39,38 +40,40 @@ const App = () => {
   return (
     <AuthProvider>
       <BrowserRouter>
-        <div className="app-shell">
-          <Navbar />
-          <main className="main-container">
-            <Routes>
-              <Route
-                path="/auth"
-                element={
-                  <PublicOnlyRoute>
-                    <AuthPage />
-                  </PublicOnlyRoute>
-                }
-              />
-              <Route
-                path="/"
-                element={
-                  <ProtectedRoute>
-                    <DashboardPage />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/receive/:sessionId"
-                element={
-                  <ProtectedRoute>
-                    <ReceivePage />
-                  </ProtectedRoute>
-                }
-              />
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
-          </main>
-        </div>
+        <TransferProvider>
+          <div className="app-shell">
+            <Navbar />
+            <main className="main-container">
+              <Routes>
+                <Route
+                  path="/auth"
+                  element={
+                    <PublicOnlyRoute>
+                      <AuthPage />
+                    </PublicOnlyRoute>
+                  }
+                />
+                <Route
+                  path="/"
+                  element={
+                    <ProtectedRoute>
+                      <DashboardPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/receive/:sessionId"
+                  element={
+                    <ProtectedRoute>
+                      <ReceivePage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </main>
+          </div>
+        </TransferProvider>
       </BrowserRouter>
     </AuthProvider>
   );

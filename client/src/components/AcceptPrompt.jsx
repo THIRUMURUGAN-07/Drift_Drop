@@ -19,15 +19,15 @@ const AcceptPrompt = ({ transfer, hasDecryptionKey, onAccept, onDecline, busy })
           </span>
           <h2 className="section-title">Incoming Encrypted Transfer</h2>
           <p className="section-subtitle">
-            From <strong style={{ color: '#86EFAC' }}>@{transfer.sender?.username || 'peer'}</strong> (verified peer)
+            From <strong style={{ color: '#F8FAFC' }}>@{transfer.sender?.username || 'peer'}</strong> (verified peer)
           </p>
         </div>
 
         <div style={{ textAlign: 'right' }}>
-          <p className="mono" style={{ fontSize: '1.1rem', fontWeight: 600, color: '#86EFAC' }}>
+          <p className="mono" style={{ fontSize: '1.1rem', fontWeight: 600, color: '#7DD3FC' }}>
             {formatBytes(transfer.totalSize)}
           </p>
-          <p className="mono" style={{ fontSize: '0.74rem', color: '#6B8E7B' }}>
+          <p className="mono" style={{ fontSize: '0.74rem', color: '#94A3B8' }}>
             {transfer.files?.length || 0} {(transfer.files?.length || 0) === 1 ? 'FILE' : 'FILES'}
           </p>
         </div>
@@ -35,8 +35,8 @@ const AcceptPrompt = ({ transfer, hasDecryptionKey, onAccept, onDecline, busy })
 
       {!hasDecryptionKey && (
         <div className="alert-error">
-          Decryption key is missing from the URL <code>#key=</code> fragment. Ask the sender for the
-          full QR code or share link.
+          Private room key or access token is missing from the URL fragment. Ask the sender for the
+          complete QR code or share link.
         </div>
       )}
 
@@ -44,13 +44,13 @@ const AcceptPrompt = ({ transfer, hasDecryptionKey, onAccept, onDecline, busy })
         {transfer.files?.map((file, idx) => (
           <div key={`${file.fileName}-${idx}`} className="file-row">
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', minWidth: 0 }}>
-              <FileText size={16} style={{ color: '#34D399', flexShrink: 0 }} />
+              <FileText size={16} style={{ color: '#7DD3FC', flexShrink: 0 }} />
               <div style={{ minWidth: 0 }}>
                 <p
                   style={{
                     fontSize: '0.88rem',
                     fontWeight: 500,
-                    color: '#ECFDF5',
+                    color: '#F8FAFC',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
@@ -58,7 +58,7 @@ const AcceptPrompt = ({ transfer, hasDecryptionKey, onAccept, onDecline, busy })
                 >
                   {sanitizeFileName(file.fileName)}
                 </p>
-                <p className="mono" style={{ fontSize: '0.73rem', color: '#6B8E7B' }}>
+                <p className="mono" style={{ fontSize: '0.73rem', color: '#94A3B8' }}>
                   {formatBytes(file.fileSize)} · Integrity ID: {file.sha256Hash?.slice(0, 14)}…
                 </p>
               </div>
@@ -71,8 +71,8 @@ const AcceptPrompt = ({ transfer, hasDecryptionKey, onAccept, onDecline, busy })
         <HardDriveDownload size={16} style={{ flexShrink: 0 }} />
         <span>
           {supportsFilePicker
-            ? 'Direct-to-disk streaming enabled: clicking Accept will ask where to save directly on disk without filling RAM.'
-            : 'Browser blob-stream fallback active: decrypted chunks will save automatically once complete.'}
+            ? 'Direct Device Storage enabled: clicking Accept lets you save directly to disk without buffering in memory.'
+            : 'Direct browser download active: decrypted packets will save automatically once complete.'}
         </span>
       </div>
 

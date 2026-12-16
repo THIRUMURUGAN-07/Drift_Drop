@@ -1,0 +1,16 @@
+{
+  "name": "Drift Drop",
+  "short_name": "Drift Drop",
+  "description": "Authenticated peer-to-peer encrypted workspace transfer tool.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#080B10",
+  "theme_color": "#0F141C",
+  "icons": [
+    {
+      "src": "/driftdrop-logo.jpeg",
+      "sizes": "512x512",
+      "type": "image/jpeg"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FileArchive, FileText, HardDrive, Trash2, UploadCloud } from 'lucide-react';
-import { formatBytes } from '../utils/fileChunker.js';
+import { formatBytes, sanitizeFileName } from '../utils/fileChunker.js';
 
 const getExtensionBadge = (fileName) => {
   const parts = fileName.split('.');
@@ -15,7 +15,7 @@ const getFileIcon = (fileName) => {
   return <FileText size={16} />;
 };
 
-const FileDropzone = ({ files, onAddFiles, onRemoveFile, disabled }) => {
+const FileDropzone = ({ files, onAddFiles, onRemoveFile, disabled, enablePaste = true }) => {
   const inputRef = useRef(null);
   const [dragging, setDragging] = useState(false);
 
@@ -25,6 +25,21 @@ const FileDropzone = ({ files, onAddFiles, onRemoveFile, disabled }) => {
     if (!fileList || fileList.length === 0 || disabled) return;
     onAddFiles(Array.from(fileList));
   };
+
+  useEffect(() => {
+    if (!enablePaste || disabled) return undefined;
+
+    const handlePaste = (event) => {
+      const clipboardFiles = event.clipboardData?.files;
+      if (clipboardFiles && clipboardFiles.length > 0) {
+        event.preventDefault();
+        onAddFiles(Array.from(clipboardFiles));
+      }
+    };
+
+    window.addEventListener('paste', handlePaste);
+    return () => window.removeEventListener('paste', handlePaste);
+  }, [enablePaste, disabled, onAddFiles]);
 
   const handleDrop = (e) => {
     e.preventDefault();
@@ -66,20 +81,20 @@ const FileDropzone = ({ files, onAddFiles, onRemoveFile, disabled }) => {
         <div
           style={{
             display: 'inline-flex',
-            padding: '0.75rem',
-            borderRadius: '12px',
-            background: 'rgba(16, 185, 129, 0.1)',
-            border: '1px solid rgba(52, 211, 153, 0.25)',
-            color: '#34D399',
+            padding: '0.7rem',
+            borderRadius: '10px',
+            background: 'rgba(56, 189, 248, 0.12)',
+            border: '1px solid rgba(56, 189, 248, 0.28)',
+            color: '#7DD3FC',
             marginBottom: '0.75rem',
           }}
         >
-          <UploadCloud size={26} />
+          <UploadCloud size={24} />
         </div>
-        <p style={{ fontWeight: 600, color: '#ECFDF5', fontSize: '0.95rem' }}>
-          Drop files here or click to select
+        <p style={{ fontWeight: 600, color: '#F8FAFC', fontSize: '0.94rem' }}>
+          Drop files here, click to select, or press Ctrl+V to paste
         </p>
-        <p style={{ fontSize: '0.8rem', color: '#6B8E7B', marginTop: '0.3rem' }}>
+        <p style={{ fontSize: '0.8rem', color: '#94A3B8', marginTop: '0.3rem' }}>
           Supports large installers, archives, and documents — streamed directly between devices
         </p>
       </div>
@@ -91,8 +106,8 @@ const FileDropzone = ({ files, onAddFiles, onRemoveFile, disabled }) => {
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',
-              fontSize: '0.8rem',
-              color: '#86EFAC',
+              fontSize: '0.78rem',
+              color: '#CBD5E1',
               marginBottom: '0.5rem',
             }}
           >
@@ -103,44 +118,47 @@ const FileDropzone = ({ files, onAddFiles, onRemoveFile, disabled }) => {
           </div>
 
           <div className="file-list">
-            {files.map((file, idx) => (
-              <div key={`${file.name}-${file.size}-${idx}`} className="file-row">
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem', minWidth: 0 }}>
-                  <span style={{ color: '#34D399', flexShrink: 0 }}>
-                    {getFileIcon(file.name)}
-                  </span>
-                  <div style={{ minWidth: 0 }}>
-                    <p
-                      style={{
-                        fontSize: '0.87rem',
-                        fontWeight: 500,
-                        color: '#ECFDF5',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {file.name}
-                    </p>
-                    <p className="mono" style={{ fontSize: '0.74rem', color: '#6B8E7B' }}>
-                      {getExtensionBadge(file.name)} · {formatBytes(file.size)} ·{' '}
-                      {file.type || 'application/octet-stream'}
-                    </p>
+            {files.map((file, idx) => {
+              const safeName = sanitizeFileName(file.name);
+              return (
+                <div key={`${safeName}-${file.size}-${idx}`} className="file-row">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem', minWidth: 0 }}>
+                    <span style={{ color: '#7DD3FC', flexShrink: 0 }}>
+                      {getFileIcon(safeName)}
+                    </span>
+                    <div style={{ minWidth: 0 }}>
+                      <p
+                        style={{
+                          fontSize: '0.87rem',
+                          fontWeight: 500,
+                          color: '#F8FAFC',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {safeName}
+                      </p>
+                      <p className="mono" style={{ fontSize: '0.73rem', color: '#94A3B8' }}>
+                        {getExtensionBadge(safeName)} · {formatBytes(file.size)} ·{' '}
+                        {file.type || 'application/octet-stream'}
+                      </p>
+                    </div>
                   </div>
-                </div>
 
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  disabled={disabled}
-                  onClick={() => onRemoveFile(idx)}
-                  aria-label={`Remove ${file.name}`}
-                  style={{ padding: '0.4rem', flexShrink: 0 }}
-                >
-                  <Trash2 size={14} />
-                </button>
-              </div>
-            ))}
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={disabled}
+                    onClick={() => onRemoveFile(idx)}
+                    aria-label={`Remove ${safeName}`}
+                    style={{ padding: '0.4rem', flexShrink: 0 }}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

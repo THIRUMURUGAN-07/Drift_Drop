@@ -21,7 +21,27 @@ const clientOrigin = process.env.CLIENT_URL || 'http://localhost:5173';
 // Security & CORS middlewares (Control plane only; no file buffers touch this server)
 app.use(
   helmet({
+    hsts: {
+      maxAge: 31536000,
+      includeSubDomains: true,
+      preload: true,
+    },
+    xContentTypeOptions: true,
+    frameguard: { action: 'deny' },
     referrerPolicy: { policy: 'no-referrer' },
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'", 'https://fonts.googleapis.com', "'unsafe-inline'"],
+        fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+        imgSrc: ["'self'", 'data:', 'blob:'],
+        connectSrc: ["'self'", clientOrigin, 'ws:', 'wss:', 'stun:', 'turn:', 'turns:'],
+        frameAncestors: ["'none'"],
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"],
+      },
+    },
   })
 );
 app.use(
@@ -29,7 +49,7 @@ app.use(
     origin: clientOrigin,
     credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'DELETE'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Room-Token'],
   })
 );
 app.use(express.json({ limit: '50kb' }));

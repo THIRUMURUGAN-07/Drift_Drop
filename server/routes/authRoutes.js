@@ -1,8 +1,9 @@
 import express from 'express';
 import rateLimit from 'express-rate-limit';
-import { register, login, getMe } from '../controllers/authController.js';
+import { register, login, getMe, getPublicKey } from '../controllers/authController.js';
 import { registerValidator, loginValidator } from '../validators/authValidator.js';
-import validateRequest from '../middlewares/validateRequest.js';
+import validateRequest, { sanitizeRequest } from '../middlewares/validateRequest.js';
+import decryptAuthPayload from '../middlewares/decryptAuthPayload.js';
 import { protect } from '../middlewares/authMiddleware.js';
 
 const router = express.Router();
@@ -19,8 +20,25 @@ const authLimiter = rateLimit({
   },
 });
 
-router.post('/register', authLimiter, registerValidator, validateRequest, register);
-router.post('/login', authLimiter, loginValidator, validateRequest, login);
+router.get('/public-key', getPublicKey);
+router.post(
+  '/register',
+  authLimiter,
+  decryptAuthPayload,
+  sanitizeRequest,
+  registerValidator,
+  validateRequest,
+  register
+);
+router.post(
+  '/login',
+  authLimiter,
+  decryptAuthPayload,
+  sanitizeRequest,
+  loginValidator,
+  validateRequest,
+  login
+);
 router.get('/me', protect, getMe);
 
 export default router;

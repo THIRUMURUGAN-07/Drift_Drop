@@ -1,8 +1,26 @@
-import { CheckCircle2, Lock, ShieldCheck, XCircle } from 'lucide-react';
-import { formatBytes } from '../utils/fileChunker.js';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Lock,
+  ShieldCheck,
+  Terminal,
+  XCircle,
+} from 'lucide-react';
+import { formatBytes, formatDuration, sanitizeFileName } from '../utils/fileChunker.js';
+
+const STAGES = [
+  { key: 'waiting_peer', label: '1. Waiting for Peer' },
+  { key: 'awaiting_approval', label: '2. Awaiting Approval' },
+  { key: 'connecting_tunnel', label: '3. Establishing Tunnel' },
+  { key: 'streaming', label: '4. Streaming Data' },
+  { key: 'completed', label: '5. Completed & Verified' },
+];
+
+const getStageIndex = (stageKey) => STAGES.findIndex((s) => s.key === stageKey);
 
 const TransferProgress = ({
-  role,
+  direction,
+  stage,
   progress,
   connectionState,
   status,
@@ -10,14 +28,35 @@ const TransferProgress = ({
   acknowledged,
   onAcknowledge,
   ackBusy,
+  onCancel,
+  watchdogAlert,
+  logs = [],
 }) => {
   const bytesTransferred = progress?.bytesTransferred || 0;
   const totalBytes = progress?.totalBytes || 0;
-  const percent =
-    totalBytes > 0 ? Math.min(100, Math.round((bytesTransferred / totalBytes) * 100)) : 0;
+
+  let percentNumber = 0;
+  if (status === 'COMPLETED' || stage === 'completed') {
+    percentNumber = 100;
+  } else if (totalBytes > 0) {
+    percentNumber = Math.min(99.9, (bytesTransferred / totalBytes) * 100);
+  }
+  const percentDisplay =
+    percentNumber >= 100 ? '100%' : `${percentNumber.toFixed(1)}%`;
 
   const isCompleted = status === 'COMPLETED';
-  const isFailed = status === 'FAILED' || status === 'REJECTED';
+  const isErrorLike =
+    status === 'FAILED' || status === 'REJECTED' || status === 'CANCELLED';
+
+  const canCancel =
+    Boolean(onCancel) &&
+    (status === 'PENDING_ACCEPT' ||
+      stage === 'waiting_peer' ||
+      stage === 'awaiting_approval' ||
+      stage === 'connecting_tunnel' ||
+      stage === 'streaming');
+
+  const activeStageIndex = getStageIndex(stage);
 
   return (
     <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
@@ -30,30 +69,69 @@ const TransferProgress = ({
             </span>
             <span
               className={`status-pill ${
-                isCompleted ? 'completed' : isFailed ? 'failed' : ''
+                isCompleted ? 'completed' : isErrorLike ? 'failed' : 'active'
               }`}
             >
               {status}
             </span>
             {connectionState && (
-              <span className="status-pill mono">ICE: {connectionState.toUpperCase()}</span>
+              <span className="status-pill mono">
+                TUNNEL: {connectionState.toUpperCase()}
+              </span>
             )}
           </div>
           <h3 className="section-title" style={{ marginTop: '0.6rem' }}>
             {progress?.currentFileName
-              ? `${role === 'sender' ? 'Sending' : 'Receiving'}: ${progress.currentFileName}`
+              ? `${direction === 'outgoing' ? 'Sending' : 'Receiving'}: ${sanitizeFileName(progress.currentFileName)}`
               : 'Direct Peer-to-Peer Stream'}
           </h3>
         </div>
 
-        <div className="mono" style={{ fontSize: '1.35rem', fontWeight: 700, color: '#34D399' }}>
-          {percent}%
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+          {canCancel && (
+            <button type="button" className="btn-danger" onClick={onCancel}>
+              <XCircle size={15} />
+              <span>Cancel Transfer</span>
+            </button>
+          )}
+          <div className="mono" style={{ fontSize: '1.35rem', fontWeight: 700, color: '#7DD3FC' }}>
+            {percentDisplay}
+          </div>
         </div>
       </div>
 
-      <div className="progress-track" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
-        <div className="progress-fill" style={{ width: `${percent}%` }} />
+      {/* 5-Stage Progress Stepper */}
+      <div className="stepper-grid" aria-label="Transfer stages">
+        {STAGES.map((step, idx) => {
+          const isCurrent = idx === activeStageIndex;
+          const isDone = activeStageIndex > idx || (step.key === 'completed' && isCompleted);
+          return (
+            <div
+              key={step.key}
+              className={`step-chip ${isCurrent ? 'current' : isDone ? 'done' : ''}`}
+            >
+              <span>{step.label}</span>
+            </div>
+          );
+        })}
       </div>
+
+      <div
+        className="progress-track"
+        role="progressbar"
+        aria-valuenow={Math.round(percentNumber)}
+        aria-valuemin={0}
+        aria-valuemax={100}
+      >
+        <div className="progress-fill" style={{ width: `${percentNumber}%` }} />
+      </div>
+
+      {watchdogAlert && (
+        <div className="alert-error" style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+          <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+          <span>{watchdogAlert}</span>
+        </div>
+      )}
 
       <div className="metrics-grid">
         <div className="metric-box">
@@ -76,18 +154,28 @@ const TransferProgress = ({
             {formatBytes(bytesTransferred)} / {formatBytes(totalBytes)}
           </div>
         </div>
+
+        <div className="metric-box">
+          <div className="metric-label">Elapsed / ETA</div>
+          <div className="metric-value">
+            {formatDuration(progress?.elapsedSeconds)} / {formatDuration(progress?.etaSeconds)}
+          </div>
+        </div>
       </div>
 
-      {progress?.storageMode && role === 'receiver' && (
-        <p className="mono" style={{ fontSize: '0.76rem', color: '#6B8E7B' }}>
-          WRITE PIPELINE: {progress.storageMode === 'disk-stream' ? 'File System Access API (Direct Disk)' : 'Blob Stream Fallback'}
+      {progress?.storageMode && direction === 'incoming' && (
+        <p className="mono" style={{ fontSize: '0.75rem', color: '#94A3B8' }}>
+          STORAGE MODE:{' '}
+          {progress.storageMode === 'disk-stream'
+            ? 'Direct Device Storage'
+            : 'Direct Browser Download'}
         </p>
       )}
 
       {verificationResults && verificationResults.length > 0 && (
         <div className="card-elevated" style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.86rem', fontWeight: 600, color: '#ECFDF5' }}>
-            <ShieldCheck size={16} style={{ color: '#34D399' }} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.86rem', fontWeight: 600, color: '#F8FAFC' }}>
+            <ShieldCheck size={16} style={{ color: '#7DD3FC' }} />
             <span>Verified Integrity Check</span>
           </div>
 
@@ -101,13 +189,13 @@ const TransferProgress = ({
                 gap: '0.75rem',
                 fontSize: '0.8rem',
                 paddingTop: '0.35rem',
-                borderTop: '1px solid #1A2E23',
+                borderTop: '1px solid #1E293B',
               }}
             >
               <div style={{ minWidth: 0 }}>
-                <p style={{ color: '#ECFDF5', fontWeight: 500 }}>{res.fileName}</p>
-                <p className="mono" style={{ fontSize: '0.72rem', color: '#6B8E7B' }}>
-                  {res.actualHash.slice(0, 24)}…
+                <p style={{ color: '#F8FAFC', fontWeight: 500 }}>{sanitizeFileName(res.fileName)}</p>
+                <p className="mono" style={{ fontSize: '0.72rem', color: '#94A3B8' }}>
+                  Integrity ID: {res.actualHash.slice(0, 24)}…
                 </p>
               </div>
               <span
@@ -122,9 +210,9 @@ const TransferProgress = ({
         </div>
       )}
 
-      {role === 'receiver' && verificationResults && verificationResults.length > 0 && (
+      {direction === 'incoming' && verificationResults && verificationResults.length > 0 && (
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-          <span className="mono" style={{ fontSize: '0.8rem', color: acknowledged ? '#86EFAC' : '#6B8E7B' }}>
+          <span className="mono" style={{ fontSize: '0.8rem', color: acknowledged ? '#7DD3FC' : '#94A3B8' }}>
             {acknowledged
               ? 'RECEIPT ACKNOWLEDGED & LOGGED'
               : 'Confirm verified integrity and acknowledge receipt to complete audit log'}
@@ -144,10 +232,36 @@ const TransferProgress = ({
         </div>
       )}
 
-      {role === 'sender' && acknowledged && (
+      {direction === 'outgoing' && acknowledged && (
         <div className="alert-info" style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
           <CheckCircle2 size={16} />
           <span>Receiver verified file integrity and acknowledged receipt.</span>
+        </div>
+      )}
+
+      {logs.length > 0 && (
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.4rem', fontSize: '0.75rem', color: '#94A3B8' }}>
+            <Terminal size={13} />
+            <span className="mono">LIVE SESSION LOG</span>
+          </div>
+          <div className="session-log-box">
+            {logs.map((entry) => (
+              <div
+                key={entry.id}
+                style={{
+                  color:
+                    entry.tone === 'error'
+                      ? '#F87171'
+                      : entry.tone === 'accent'
+                        ? '#7DD3FC'
+                        : '#CBD5E1',
+                }}
+              >
+                <span style={{ color: '#64748B' }}>[{entry.time}]</span> {entry.text}
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </div>

@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Lock, UserPlus, LogIn } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
-import { DriftDropLogo } from '../components/Navbar.jsx';
 
 const AuthPage = () => {
   const { login, register } = useAuth();
@@ -46,18 +45,28 @@ const AuthPage = () => {
       <div className="card auth-card">
         <div style={{ textAlign: 'center', marginBottom: '1.5rem' }}>
           <div style={{ display: 'inline-flex', margin: '0 auto 0.9rem' }}>
-            <DriftDropLogo size={46} />
+            <img
+              src="/driftdrop-logo.jpeg"
+              alt="Drift Drop"
+              style={{
+                width: '48px',
+                height: '48px',
+                borderRadius: '10px',
+                objectFit: 'cover',
+                border: '1px solid #2B3A4F',
+              }}
+            />
           </div>
-          <h1 style={{ fontSize: '1.35rem', fontWeight: 700, color: '#ECFDF5' }}>
+          <h1 style={{ fontSize: '1.35rem', fontWeight: 700, color: '#F8FAFC' }}>
             Drift Drop
           </h1>
-          <p style={{ fontSize: '0.84rem', color: '#6B8E7B', marginTop: '0.25rem' }}>
+          <p style={{ fontSize: '0.84rem', color: '#94A3B8', marginTop: '0.25rem' }}>
             Zero-knowledge peer-to-peer encrypted file transfers
           </p>
           <div style={{ marginTop: '0.75rem' }}>
             <span className="crypto-badge">
               <Lock size={12} />
-              END-TO-END ENCRYPTED P2P
+              END-TO-END ENCRYPTED WORKSPACE
             </span>
           </div>
         </div>
@@ -157,7 +166,7 @@ const AuthPage = () => {
 
           <button type="submit" className="btn-primary" disabled={submitting} style={{ marginTop: '0.25rem' }}>
             {submitting
-              ? 'Authenticating…'
+              ? 'Securing Credentials…'
               : mode === 'login'
                 ? 'Sign In to Workspace'
                 : 'Create Encrypted Account'}

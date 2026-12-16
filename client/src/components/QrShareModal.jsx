@@ -24,7 +24,7 @@ const QrShareModal = ({ shareUrl, sessionId, peerStatus, onClose }) => {
           <div>
             <h3 className="section-title">Share Encrypted P2P Session</h3>
             <p className="section-subtitle">
-              Scan on local Wi-Fi or send the link for long-range NAT/TURN transfer
+              Scan on local Wi-Fi or share the protected link for direct device transfer
             </p>
           </div>
           <button
@@ -41,9 +41,9 @@ const QrShareModal = ({ shareUrl, sessionId, peerStatus, onClose }) => {
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
           <span className="crypto-badge">
             <Lock size={13} />
-            PRIVATE KEY IN URL #HASH
+            PRIVATE ROOM KEY IN #HASH
           </span>
-          <span className="status-pill">
+          <span className="status-pill active">
             <Radio size={12} />
             {peerStatus}
           </span>
@@ -51,7 +51,7 @@ const QrShareModal = ({ shareUrl, sessionId, peerStatus, onClose }) => {
 
         <div style={{ display: 'flex', justifyContent: 'center' }}>
           <div className="qr-frame">
-            <QRCodeSVG value={shareUrl} size={200} level="M" bgColor="#ffffff" fgColor="#03120A" />
+            <QRCodeSVG value={shareUrl} size={200} level="M" bgColor="#ffffff" fgColor="#080B10" />
           </div>
         </div>
 
@@ -72,7 +72,7 @@ const QrShareModal = ({ shareUrl, sessionId, peerStatus, onClose }) => {
               type="button"
               className="btn-primary"
               onClick={handleCopy}
-              style={{ flexShrink: 0, padding: '0.65rem 1rem' }}
+              style={{ flexShrink: 0, padding: '0.62rem 1rem' }}
             >
               {copied ? <Check size={16} /> : <Copy size={16} />}
               <span>{copied ? 'Copied' : 'Copy'}</span>
@@ -80,9 +80,9 @@ const QrShareModal = ({ shareUrl, sessionId, peerStatus, onClose }) => {
           </div>
         </div>
 
-        <p style={{ fontSize: '0.76rem', color: '#6B8E7B', marginTop: '0.9rem' }}>
-          Keep this tab open until the receiver accepts and completes the encrypted stream. The
-          decryption key never leaves your browser or touches the signaling server.
+        <p style={{ fontSize: '0.76rem', color: '#94A3B8', marginTop: '0.9rem' }}>
+          Keep this workspace open until your peer connects. Room locks permanently to the first
+          authenticated peer with this access link.
         </p>
       </div>
     </div>

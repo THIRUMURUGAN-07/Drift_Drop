@@ -38,16 +38,16 @@ const QrScanner = () => {
   const navigateFromShareInput = (rawText) => {
     const parsed = parseShareLink(rawText);
     if (!parsed || !parsed.sessionId) {
-      setError('Invalid Drift Drop link or QR payload. Expected /receive/<session-id>#key=...');
+      setError('Invalid Drift Drop link or QR payload. Expected /receive/<session-id>#key=...&token=...');
       return false;
     }
-    if (!parsed.key) {
-      setError('This link is missing the #key= decryption fragment.');
+    if (!parsed.key || !parsed.token) {
+      setError('This link is missing the required private #key= or &token= fragment.');
       return false;
     }
 
     setError('');
-    navigate(`/receive/${parsed.sessionId}#key=${parsed.key}`);
+    navigate(`/receive/${parsed.sessionId}#key=${parsed.key}&token=${parsed.token}`);
     return true;
   };
 
@@ -93,10 +93,10 @@ const QrScanner = () => {
         }}
       >
         <div>
-          <h3 style={{ fontSize: '0.98rem', fontWeight: 600, color: '#ECFDF5' }}>
+          <h3 style={{ fontSize: '0.98rem', fontWeight: 600, color: '#F8FAFC' }}>
             Scan Sender QR Code
           </h3>
-          <p style={{ fontSize: '0.8rem', color: '#6B8E7B' }}>
+          <p style={{ fontSize: '0.8rem', color: '#94A3B8' }}>
             Point your camera at the sender&apos;s QR modal for instant LAN pairing
           </p>
         </div>
@@ -114,8 +114,8 @@ const QrScanner = () => {
       <div className="scanner-box" style={{ display: scanning ? 'block' : 'flex', alignItems: 'center', justifyContent: 'center' }}>
         <div id={readerId} style={{ width: '100%' }} />
         {!scanning && (
-          <div style={{ padding: '2rem', textAlign: 'center', color: '#6B8E7B', fontSize: '0.84rem' }}>
-            Camera preview is idle. Click <strong style={{ color: '#86EFAC' }}>Start Camera</strong> to scan a QR code.
+          <div style={{ padding: '2rem', textAlign: 'center', color: '#94A3B8', fontSize: '0.84rem' }}>
+            Camera preview is idle. Click <strong style={{ color: '#F8FAFC' }}>Start Camera</strong> to scan a QR code.
           </div>
         )}
       </div>
@@ -133,7 +133,7 @@ const QrScanner = () => {
                 left: '0.85rem',
                 top: '50%',
                 transform: 'translateY(-50%)',
-                color: '#6B8E7B',
+                color: '#94A3B8',
               }}
             />
             <input
@@ -141,7 +141,7 @@ const QrScanner = () => {
               type="text"
               className="input input-mono"
               style={{ paddingLeft: '2.3rem' }}
-              placeholder="https://.../receive/<sessionId>#key=..."
+              placeholder="https://.../receive/<sessionId>#key=...&token=..."
               value={manualUrl}
               onChange={(e) => setManualUrl(e.target.value)}
             />

@@ -7,11 +7,12 @@ A production-ready MERN + WebRTC web application for **end-to-end encrypted, pee
 ## Key Features
 
 - **Zero Server Payload Buffering:** Strict separation between Control Plane (MERN + Socket.IO) and Data Plane (WebRTC `RTCDataChannel`). File bytes never touch Node.js or MongoDB.
-- **Client-Side AES-256-GCM Encryption:** Ephemeral 256-bit `AES-GCM` keys are generated via `window.crypto.subtle` and placed **exclusively in the URL `#key=` hash fragment**, ensuring the backend never sees decryption keys. Every 64 KB chunk uses a unique 12-byte random IV.
-- **64 KB Chunking & Backpressure Control:** Streams files via `File.slice()` in `65,536`-byte chunks and pauses whenever `dataChannel.bufferedAmount > 4 MB`, resuming on `bufferedamountlow` so multi-GB files do not exhaust browser RAM.
-- **Direct-to-Disk Streaming:** Uses the File System Access API (`window.showSaveFilePicker` / `window.showDirectoryPicker`) to stream decrypted chunks directly to disk, with an automatic Blob-stream fallback for unsupported browsers.
-- **Incremental SHA-256 Integrity Verification:** Computes full-file SHA-256 hashes in 2 MB slices on the sender and verifies incoming decrypted chunks on the receiver before logging final **Acknowledge Receipt** in MongoDB.
-- **Authenticated Signaling & Audit Logs:** JWT-protected REST APIs, `express-validator` input validation, `helmet`, rate limiting, and JWT-authenticated Socket.IO room handshakes with explicit **Accept / Decline / Acknowledge** workflows.
+- **Encrypted Auth Payloads (`RSA-OAEP`):** Login and registration credentials are encrypted in the browser against the server's ephemeral 2048-bit `RSA-OAEP` (`SHA-256`) public key (`/api/auth/public-key`) before transmission, hiding plaintext credentials in browser DevTools Network logs.
+- **Strict 3rd-Party Room Isolation & Anti-Tampering:** Each transfer session generates a 32-byte `roomAccessToken` stored as a `SHA-256` digest (`roomTokenHash`) and passed solely inside the `#key=...&token=...` URL fragment. Joining locks the room permanently (`isLocked: true`) to the two authenticated peers and binds every Socket.IO signaling event to both `socket.user.id` and `socket.id`.
+- **256 KB Pipelined Chunking & Backpressure Control:** Streams files via `File.slice()` in `262,144`-byte (`256 KB`) chunks with 2-chunk lookahead pipelining, `waitForChannelOpen` synchronization, `4 MB` `bufferedAmountLowThreshold`, and a `16 MB` max buffer cap so multi-GB transfers remain fast and memory-safe.
+- **Mid-Transfer Cancel & Bidirectional Same-Room Transfers:** Both sender and receiver can cancel at any time (`CANCELLED` state, discarding partial disk writes) or exchange new file batches (including `Ctrl+V` clipboard paste) back and forth inside the same locked room without scanning a new QR code.
+- **Persistent Global Session & Watchdog Telemetry:** `TransferContext` keeps active WebRTC transfers alive across page navigation (`Active Session Banner`), displaying a 5-stage stepper, 1-decimal progress, Elapsed/ETA metrics, 20s connection / 15s stall watchdogs, and a timestamped Live Session Log.
+- **Direct-to-Disk Streaming & Integrity Verification:** Uses `window.showSaveFilePicker` / `window.showDirectoryPicker` (with Blob fallback) and incremental full-file `SHA-256` verification before logging final `COMPLETED` receipt acknowledgment in MongoDB.
 
 ---
 
@@ -20,32 +21,34 @@ A production-ready MERN + WebRTC web application for **end-to-end encrypted, pee
 ```mermaid
 flowchart LR
     subgraph Sender["Sender Browser"]
-        S_UI["React UI + QR Generator"]
+        S_AUTH["RSA-OAEP Auth Payload Encryption"]
+        S_UI["React UI + TransferContext + QR Generator"]
         S_CRYPTO["Web Crypto AES-256-GCM + SHA-256"]
-        S_CHUNK["64 KB Chunker + 4 MB Backpressure"]
-        S_RTC["RTCDataChannel"]
+        S_CHUNK["256 KB Pipelined Chunker (4 MB / 16 MB Backpressure)"]
+        S_RTC["Bidirectional RTCDataChannel"]
         S_UI --> S_CRYPTO --> S_CHUNK --> S_RTC
     end
 
     subgraph Control["Control Plane (Node.js + Express + Socket.IO + MongoDB)"]
-        API["REST API (/api/auth, /api/transfers)"]
-        SIG["Authenticated Socket.IO Signaling"]
+        API["REST API (/api/auth, /api/transfers + RSA Decrypt)"]
+        SIG["Socket-Bound Signaling + 2-Peer Room Lock"]
         DB[("MongoDB: Users & TransferLogs")]
         API --> DB
         SIG --> DB
     end
 
     subgraph Receiver["Receiver Browser"]
-        R_UI["QR Scanner / Accept Prompt"]
-        R_RTC["RTCDataChannel"]
+        R_UI["QR Scanner / Accept Prompt / Bidirectional Dropzone"]
+        R_RTC["Bidirectional RTCDataChannel"]
         R_DEC["AES-256-GCM Decrypt + SHA-256 Verify"]
-        R_DISK["showSaveFilePicker Disk Stream"]
+        R_DISK["showSaveFilePicker Disk Stream (Abortable)"]
         R_RTC --> R_DEC --> R_DISK
     end
 
-    S_UI <-->|"JWT Auth, Metadata, SDP/ICE, ACK"| Control
-    R_UI <-->|"JWT Auth, Accept/Reject, SDP/ICE, ACK"| Control
-    S_RTC <==>|"Encrypted 64 KB Binary Frames (STUN / TURN)"| R_RTC
+    S_AUTH -->|"Encrypted {encryptedPayload}"| API
+    S_UI <-->|"HS256 JWT, Metadata, SDP/ICE, Batch/Cancel, ACK"| Control
+    R_UI <-->|"HS256 JWT + RoomToken, Accept/Reject/Cancel, ACK"| Control
+    S_RTC <==>|"Encrypted 256 KB Binary Frames (STUN / TURN)"| R_RTC
 ```
 
 ---
@@ -54,10 +57,10 @@ flowchart LR
 
 | Layer | Technologies |
 | :--- | :--- |
-| **Frontend** | React 18, Vite, React Router v6, Axios, Socket.IO Client, `qrcode.react`, `html5-qrcode`, `lucide-react` |
-| **Cryptography & Streaming** | Web Crypto API (`AES-256-GCM`, `SHA-256`), Incremental FIPS 180-4 SHA-256, File System Access API (`showSaveFilePicker`) |
-| **P2P Transport** | WebRTC (`RTCPeerConnection`, `RTCDataChannel`, dynamic STUN + `coturn` TURN configuration) |
-| **Backend (Control Plane)** | Node.js, Express.js (MVC), Socket.IO, Mongoose, JWT (`jsonwebtoken`), `bcryptjs`, `express-validator`, `helmet`, `express-rate-limit` |
+| **Frontend** | React 18, Vite, React Router v7, Axios, Socket.IO Client, `qrcode.react`, `html5-qrcode`, `lucide-react` |
+| **Cryptography & Streaming** | Web Crypto API (`RSA-OAEP` auth payloads, `AES-256-GCM` chunks, `SHA-256`), Incremental FIPS 180-4 SHA-256, File System Access API (`showSaveFilePicker`) |
+| **P2P Transport** | WebRTC (`RTCPeerConnection`, bidirectional `RTCDataChannel`, dynamic STUN + `coturn` TURN configuration) |
+| **Backend (Control Plane)** | Node.js, Express.js (MVC), Socket.IO, Mongoose 9, HS256 JWT (`jsonwebtoken`), `bcryptjs`, `express-validator`, `helmet`, `express-rate-limit` |
 | **Database** | MongoDB |
 
 ---
@@ -67,8 +70,6 @@ flowchart LR
 ```text
 Drift_Drop/
 ├── README.md
-├── implement.txt
-├── PROJECT_REPORT_GUIDE.md
 ├── .gitignore
 ├── server/
 │   ├── .env.example
@@ -76,6 +77,8 @@ Drift_Drop/
 │   ├── server.js
 │   ├── config/
 │   │   └── db.js
+│   ├── utils/
+│   │   └── payloadCrypto.js
 │   ├── models/
 │   │   ├── User.js
 │   │   └── TransferLog.js
@@ -87,6 +90,7 @@ Drift_Drop/
 │   │   └── transferRoutes.js
 │   ├── middlewares/
 │   │   ├── authMiddleware.js
+│   │   ├── decryptAuthPayload.js
 │   │   ├── validateRequest.js
 │   │   └── errorMiddleware.js
 │   ├── validators/
@@ -99,12 +103,17 @@ Drift_Drop/
     ├── package.json
     ├── vite.config.js
     ├── index.html
+    ├── public/
+    │   ├── driftdrop-logo.jpeg
+    │   ├── robots.txt
+    │   └── site.webmanifest
     └── src/
         ├── main.jsx
         ├── App.jsx
         ├── index.css
         ├── context/
-        │   └── AuthContext.jsx
+        │   ├── AuthContext.jsx
+        │   └── TransferContext.jsx
         ├── services/
         │   ├── api.js
         │   └── socket.js
@@ -135,7 +144,7 @@ PORT=5000
 NODE_ENV=development
 MONGO_URI=mongodb://127.0.0.1:27017/drift_drop
 JWT_SECRET=replace_with_a_strong_random_secret_at_least_32_chars
-JWT_EXPIRES_IN=7d
+JWT_EXPIRES_IN=2h
 CLIENT_URL=http://localhost:5173
 ```
 
@@ -176,35 +185,22 @@ VITE_TURN_PASS=
    cd client && npm run dev
    ```
 
-5. Open `http://localhost:5173` in two browser windows (normal + incognito) to test end-to-end encrypted P2P transfers.
+5. Open `http://localhost:5173` in two browser windows (normal + incognito with two accounts) to test end-to-end encrypted bidirectional P2P transfers.
 6. Health check endpoint: `GET http://localhost:5000/api/health`.
 
 ---
 
-## Cloud Deployment Guide
+## Cloud Deployment Checklist
 
 ### 1. Backend on Render or Railway
-1. Create a new Web Service pointing to `server/`.
-2. Set Build Command: `npm install`
-3. Set Start Command: `npm start`
-4. Configure environment variables:
-   - `NODE_ENV=production`
-   - `MONGO_URI=<your-mongodb-atlas-uri>`
-   - `JWT_SECRET=<strong-64-char-random-secret>`
-   - `CLIENT_URL=https://<your-frontend-domain>.vercel.app`
-5. Set Health Check Path to `/api/health`.
+1. Create a Web Service pointing to `server/` (`Build: npm install`, `Start: npm start`).
+2. Set `NODE_ENV=production`, `MONGO_URI`, `JWT_SECRET`, `JWT_EXPIRES_IN=2h`, and `CLIENT_URL=https://<your-frontend-domain>`.
+3. Set Health Check Path to `/api/health`.
 
-### 2. Frontend on Vercel or Netlify
-1. Import repository and set Root Directory to `client`.
-2. Build Command: `npm run build` | Output Directory: `dist`.
-3. Add SPA rewrite rule (`/* -> /index.html`) so `/receive/:sessionId` routes load properly on direct link visits.
-4. Set environment variables:
-   - `VITE_API_URL=https://<your-backend-host>/api`
-   - `VITE_SOCKET_URL=https://<your-backend-host>`
-   - `VITE_STUN_URL=stun:stun.l.google.com:19302`
-   - `VITE_TURN_URL=turn:<your-coturn-host>:3478`
-   - `VITE_TURN_USER=<turn-username>`
-   - `VITE_TURN_PASS=<turn-password>`
+### 2. Frontend on Vercel or Netlify (or Render Static/Web)
+1. Set Root Directory to `client`, Build Command `npm run build`, Output Directory `dist` (or `npm start` using `serve -s dist -l $PORT`).
+2. Add SPA rewrite rule (`/* -> /index.html`) so `/receive/:sessionId` routes load directly.
+3. Configure `VITE_API_URL`, `VITE_SOCKET_URL`, `VITE_STUN_URL`, and optional `VITE_TURN_URL`, `VITE_TURN_USER`, `VITE_TURN_PASS`.
 
 ### 3. Optional Self-Hosted TURN (`coturn`) for Symmetric NAT / 4G / 5G
-For transfers across strict corporate firewalls or mobile carrier CGNAT where direct STUN hole-punching fails, deploy `coturn` on an Ubuntu VPS with UDP/TCP port `3478` (and `49152-65535` relay range) open, and populate `VITE_TURN_URL`, `VITE_TURN_USER`, and `VITE_TURN_PASS`.
+Deploy `coturn` on an Ubuntu VPS with UDP/TCP port `3478` and relay ports `49152-65535` open, then configure `VITE_TURN_URL`, `VITE_TURN_USER`, and `VITE_TURN_PASS`.

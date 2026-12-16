@@ -201,7 +201,7 @@ export const importKeyFromBase64Url = async (base64Url) => {
     bytes,
     { name: 'AES-GCM', length: 256 },
     false,
-    ['decrypt']
+    ['encrypt', 'decrypt']
   );
 };
 
@@ -258,12 +258,13 @@ export const parseShareLink = (rawInput) => {
 
     const hashParams = new URLSearchParams(url.hash.replace(/^#/, ''));
     const key = hashParams.get('key');
+    const token = hashParams.get('token');
 
     if (!sessionId) {
       return null;
     }
 
-    return { sessionId, key };
+    return { sessionId, key, token };
   } catch {
     return null;
   }
