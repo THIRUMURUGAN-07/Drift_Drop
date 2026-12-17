@@ -1,16 +1,26 @@
+import crypto from 'crypto';
 import net from 'net';
 import tls from 'tls';
 
 let cachedTransporter = null;
+
+const normalizeSmtpPass = (host, rawPass) => {
+  const trimmed = String(rawPass || '').trim();
+  // Google displays 16-char App Passwords with spaces ("xxxx xxxx xxxx xxxx"); strip spaces for Gmail SMTP
+  if (host.toLowerCase().includes('gmail')) {
+    return trimmed.replace(/\s+/g, '');
+  }
+  return trimmed;
+};
 
 const getNodemailerTransporter = async () => {
   if (cachedTransporter) return cachedTransporter;
 
   const host = (process.env.SMTP_HOST || '').trim();
   const user = (process.env.SMTP_USER || '').trim();
-  const pass = (process.env.SMTP_PASS || '').trim();
+  const pass = normalizeSmtpPass(host, process.env.SMTP_PASS);
   const port = Number(process.env.SMTP_PORT || 587);
-  const secure = String(process.env.SMTP_SECURE || 'false').toLowerCase() === 'true';
+  const secure = String(process.env.SMTP_SECURE || 'false').toLowerCase() === 'true' || port === 465;
 
   if (!host || !user || !pass) {
     return null;
@@ -31,24 +41,85 @@ const getNodemailerTransporter = async () => {
   }
 };
 
+const sendViaResendApi = async ({ apiKey, from, to, subject, text, html }) => {
+  const res = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from,
+      to: [to],
+      subject,
+      text,
+      html,
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Resend API error (${res.status}): ${errText.slice(0, 200)}`);
+  }
+};
+
+const sendViaBrevoApi = async ({ apiKey, from, to, subject, text, html }) => {
+  const emailMatch = from.match(/^(.*?)\s*<([^>]+)>$/);
+  const sender = emailMatch
+    ? { name: emailMatch[1].replace(/["']/g, '').trim() || 'Drift Drop', email: emailMatch[2].trim() }
+    : { name: 'Drift Drop', email: from.trim() };
+
+  const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: {
+      'api-key': apiKey,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      sender,
+      to: [{ email: to }],
+      subject,
+      textContent: text,
+      htmlContent: html,
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Brevo API error (${res.status}): ${errText.slice(0, 200)}`);
+  }
+};
+
 /**
- * Lightweight zero-dependency SMTP client over Node tls/net used when nodemailer
- * is not present in node_modules, supporting implicit TLS (465) and STARTTLS (587).
+ * Zero-dependency RFC 5321 / 5322 SMTP client supporting implicit TLS (465),
+ * STARTTLS (587), AUTH PLAIN, and AUTH LOGIN.
  */
-const sendRawSmtpMail = ({ host, port, secure, user, pass, from, to, subject, text, html }) =>
+export const sendRawSmtpMail = ({ host, port, secure, user, pass, from, to, subject, text, html }) =>
   new Promise((resolve, reject) => {
-    let socket = secure
-      ? tls.connect({ host, port, servername: host })
-      : net.connect({ host, port });
+    const useImplicitTls = Boolean(secure) || Number(port) === 465;
+    let socket = useImplicitTls
+      ? tls.connect({ host, port: Number(port), servername: host })
+      : net.connect({ host, port: Number(port) });
 
     let buffer = '';
     const queue = [];
     let current = null;
+    let multiLines = [];
     let settled = false;
 
     const fail = (err) => {
       if (settled) return;
       settled = true;
+      while (queue.length > 0) {
+        const pending = queue.shift();
+        pending.rej(err);
+      }
+      if (current) {
+        const active = current;
+        current = null;
+        active.rej(err);
+      }
       socket.destroy();
       reject(err);
     };
@@ -62,6 +133,10 @@ const sendRawSmtpMail = ({ host, port, secure, user, pass, from, to, subject, te
 
     const sendCommand = (cmd, expectedPrefix) =>
       new Promise((res, rej) => {
+        if (settled) {
+          rej(new Error('SMTP socket closed'));
+          return;
+        }
         queue.push({ expectedPrefix, res, rej });
         if (cmd !== null) {
           socket.write(`${cmd}\r\n`);
@@ -75,10 +150,14 @@ const sendRawSmtpMail = ({ host, port, secure, user, pass, from, to, subject, te
 
       for (const line of lines) {
         if (!line) continue;
-        // Multi-line SMTP responses have '-' at index 3; final line has space ' '
         if (line.length >= 4 && line[3] === '-') {
+          multiLines.push(line);
           continue;
         }
+
+        const collected = [...multiLines, line];
+        multiLines = [];
+
         if (!current) {
           current = queue.shift();
         }
@@ -87,17 +166,27 @@ const sendRawSmtpMail = ({ host, port, secure, user, pass, from, to, subject, te
         const handler = current;
         current = null;
         if (line.startsWith(handler.expectedPrefix)) {
-          handler.res(line);
+          handler.res(collected);
         } else {
           handler.rej(new Error(`SMTP error: ${line}`));
         }
       }
     };
 
+    const onTimeout = () => fail(new Error('SMTP connection timed out'));
+
     const attachSocketListeners = (sock) => {
-      sock.setTimeout(15000, () => fail(new Error('SMTP connection timed out')));
+      sock.setTimeout(15000);
+      sock.on('timeout', onTimeout);
       sock.on('data', onData);
       sock.on('error', fail);
+    };
+
+    const detachSocketListeners = (sock) => {
+      sock.setTimeout(0);
+      sock.removeListener('timeout', onTimeout);
+      sock.removeListener('data', onData);
+      sock.removeListener('error', fail);
     };
 
     attachSocketListeners(socket);
@@ -105,27 +194,63 @@ const sendRawSmtpMail = ({ host, port, secure, user, pass, from, to, subject, te
     (async () => {
       try {
         await sendCommand(null, '220');
-        await sendCommand(`EHLO driftdrop.local`, '250');
+        let ehloResp = await sendCommand('EHLO driftdrop.local', '250');
 
-        if (!secure && port !== 25) {
-          await sendCommand('STARTTLS', '220');
-          socket.removeAllListeners('data');
-          socket.removeAllListeners('error');
-          socket = tls.connect({ socket, servername: host });
-          attachSocketListeners(socket);
-          await sendCommand(`EHLO driftdrop.local`, '250');
+        if (!useImplicitTls && Number(port) !== 25) {
+          const supportsStartTls = ehloResp.some((l) => l.toUpperCase().includes('STARTTLS'));
+          if (supportsStartTls) {
+            await sendCommand('STARTTLS', '220');
+            const plainSocket = socket;
+            detachSocketListeners(plainSocket);
+
+            socket = await new Promise((tlsRes, tlsRej) => {
+              const tlsSock = tls.connect({ socket: plainSocket, servername: host }, () => {
+                tlsSock.removeListener('error', onEarlyError);
+                tlsRes(tlsSock);
+              });
+              const onEarlyError = (err) => tlsRej(err);
+              tlsSock.once('error', onEarlyError);
+            });
+
+            buffer = '';
+            multiLines = [];
+            attachSocketListeners(socket);
+            ehloResp = await sendCommand('EHLO driftdrop.local', '250');
+          }
         }
 
-        const authToken = Buffer.from(`\0${user}\0${pass}`).toString('base64');
-        await sendCommand(`AUTH PLAIN ${authToken}`, '235');
+        const ehloCapabilities = ehloResp.join(' ').toUpperCase();
+        const prefersLogin =
+          ehloCapabilities.includes('AUTH') &&
+          ehloCapabilities.includes('LOGIN') &&
+          !ehloCapabilities.includes('PLAIN');
+
+        if (prefersLogin) {
+          await sendCommand('AUTH LOGIN', '334');
+          await sendCommand(Buffer.from(user, 'utf8').toString('base64'), '334');
+          await sendCommand(Buffer.from(pass, 'utf8').toString('base64'), '235');
+        } else {
+          try {
+            const authToken = Buffer.from(`\0${user}\0${pass}`, 'utf8').toString('base64');
+            await sendCommand(`AUTH PLAIN ${authToken}`, '235');
+          } catch {
+            // Fallback to AUTH LOGIN if PLAIN is rejected
+            await sendCommand('AUTH LOGIN', '334');
+            await sendCommand(Buffer.from(user, 'utf8').toString('base64'), '334');
+            await sendCommand(Buffer.from(pass, 'utf8').toString('base64'), '235');
+          }
+        }
 
         const envelopeFrom = (from.match(/<([^>]+)>/)?.[1] || from).trim();
         await sendCommand(`MAIL FROM:<${envelopeFrom}>`, '250');
         await sendCommand(`RCPT TO:<${to}>`, '250');
         await sendCommand('DATA', '354');
 
-        const boundary = `----driftdrop-${Date.now()}`;
-        const rawBody = [
+        const boundary = `----driftdrop-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+        const msgIdDomain = envelopeFrom.split('@')[1] || 'driftdrop.local';
+        const messageLines = [
+          `Date: ${new Date().toUTCString()}`,
+          `Message-ID: <${crypto.randomUUID()}@${msgIdDomain}>`,
           `From: ${from}`,
           `To: ${to}`,
           `Subject: ${subject}`,
@@ -135,16 +260,20 @@ const sendRawSmtpMail = ({ host, port, secure, user, pass, from, to, subject, te
           `--${boundary}`,
           'Content-Type: text/plain; charset=utf-8',
           '',
-          text,
+          ...text.split(/\r?\n/),
           `--${boundary}`,
           'Content-Type: text/html; charset=utf-8',
           '',
-          html,
+          ...html.split(/\r?\n/),
           `--${boundary}--`,
-          '.',
-        ].join('\r\n');
+        ];
 
-        await sendCommand(rawBody, '250');
+        // RFC 5321 dot-stuffing: prefix any leading '.' with another '.'
+        const stuffedBody = messageLines
+          .map((l) => (l.startsWith('.') ? `.${l}` : l))
+          .join('\r\n');
+
+        await sendCommand(`${stuffedBody}\r\n.`, '250');
         await sendCommand('QUIT', '221').catch(() => {});
         finish();
       } catch (err) {
@@ -154,20 +283,14 @@ const sendRawSmtpMail = ({ host, port, secure, user, pass, from, to, subject, te
   });
 
 export const sendVerificationOtpEmail = async ({ to, username, otp }) => {
+  const resendApiKey = (process.env.RESEND_API_KEY || '').trim();
+  const brevoApiKey = (process.env.BREVO_API_KEY || '').trim();
   const host = (process.env.SMTP_HOST || '').trim();
   const user = (process.env.SMTP_USER || '').trim();
-  const pass = (process.env.SMTP_PASS || '').trim();
+  const pass = normalizeSmtpPass(host, process.env.SMTP_PASS);
   const port = Number(process.env.SMTP_PORT || 587);
-  const secure = String(process.env.SMTP_SECURE || 'false').toLowerCase() === 'true';
-  const fromAddress = (process.env.EMAIL_FROM || user || 'no-reply@driftdrop.local').trim();
-
-  if (!host || !user || !pass) {
-    if (process.env.NODE_ENV === 'production') {
-      throw new Error('Email service is not configured for production verification.');
-    }
-    console.info(`[DEV EMAIL VERIFICATION] Code for ${to}: ${otp}`);
-    return { delivered: false, devFallback: true };
-  }
+  const secure = String(process.env.SMTP_SECURE || 'false').toLowerCase() === 'true' || port === 465;
+  const fromAddress = (process.env.EMAIL_FROM || user || 'Drift Drop <onboarding@resend.dev>').trim();
 
   const subject = 'Drift Drop — Verify your email address';
   const text = [
@@ -188,30 +311,61 @@ export const sendVerificationOtpEmail = async ({ to, username, otp }) => {
     </div>
   `;
 
-  const transporter = await getNodemailerTransporter();
-  if (transporter) {
-    await transporter.sendMail({
+  try {
+    if (resendApiKey) {
+      await sendViaResendApi({ apiKey: resendApiKey, from: fromAddress, to, subject, text, html });
+      return { delivered: true, devFallback: false, deliveryMode: 'http-api' };
+    }
+
+    if (brevoApiKey) {
+      await sendViaBrevoApi({ apiKey: brevoApiKey, from: fromAddress, to, subject, text, html });
+      return { delivered: true, devFallback: false, deliveryMode: 'http-api' };
+    }
+
+    if (!host || !user || !pass) {
+      if (process.env.NODE_ENV === 'production') {
+        throw new Error(
+          'Email provider is not configured. Set RESEND_API_KEY, BREVO_API_KEY, or SMTP_* env variables.'
+        );
+      }
+      console.info(
+        `\n================ [DRIFT DROP DEV OTP] ================\nRecipient: ${to}\nCode: ${otp}\n(Configure SMTP_HOST/SMTP_USER/SMTP_PASS or RESEND_API_KEY in server/.env to send real emails)\n======================================================\n`
+      );
+      return { delivered: false, devFallback: true, deliveryMode: 'dev-console' };
+    }
+
+    const transporter = await getNodemailerTransporter();
+    if (transporter) {
+      await transporter.sendMail({
+        from: fromAddress,
+        to,
+        subject,
+        text,
+        html,
+      });
+      return { delivered: true, devFallback: false, deliveryMode: 'smtp' };
+    }
+
+    await sendRawSmtpMail({
+      host,
+      port,
+      secure,
+      user,
+      pass,
       from: fromAddress,
       to,
       subject,
       text,
       html,
     });
-    return { delivered: true, devFallback: false };
+
+    return { delivered: true, devFallback: false, deliveryMode: 'smtp' };
+  } catch (err) {
+    console.error(`[EMAIL DELIVERY FAILED] ${to}: ${err.message}`);
+    const deliveryErr = new Error(
+      'Unable to send verification email right now. Please verify your email address or server mail settings.'
+    );
+    deliveryErr.statusCode = 400;
+    throw deliveryErr;
   }
-
-  await sendRawSmtpMail({
-    host,
-    port,
-    secure,
-    user,
-    pass,
-    from: fromAddress,
-    to,
-    subject,
-    text,
-    html,
-  });
-
-  return { delivered: true, devFallback: false };
 };

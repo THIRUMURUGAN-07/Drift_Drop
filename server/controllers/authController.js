@@ -49,11 +49,12 @@ const issueFreshOtpForUser = async (user) => {
   user.lastOtpSentAt = now;
   await user.save();
 
-  await sendVerificationOtpEmail({
+  const result = await sendVerificationOtpEmail({
     to: user.email,
     username: user.username,
     otp,
   });
+  return result;
 };
 
 export const register = async (req, res, next) => {
@@ -92,24 +93,30 @@ export const register = async (req, res, next) => {
       lastOtpSentAt: now,
     });
 
+    let deliveryResult;
     try {
-      await sendVerificationOtpEmail({
+      deliveryResult = await sendVerificationOtpEmail({
         to: user.email,
         username: user.username,
         otp,
       });
     } catch (mailError) {
-      // Clean up newly created user if email delivery fails hard in production
+      // Clean up newly created user if email delivery fails hard
       await User.deleteOne({ _id: user._id }).catch(() => {});
       return next(mailError);
     }
+
+    const isDevFallback = Boolean(deliveryResult?.devFallback);
 
     return res.status(201).json({
       success: true,
       requiresVerification: true,
       email: user.email,
       cooldownSeconds: 60,
-      message: 'Verification code sent to your email. Enter the 6-digit code to activate your account.',
+      deliveryMode: deliveryResult?.deliveryMode || 'smtp',
+      message: isDevFallback
+        ? 'Local dev mode: no SMTP or Email API key configured in server/.env. Check your backend terminal for the 6-digit code.'
+        : 'Verification code sent to your email. Enter the 6-digit code to activate your account.',
     });
   } catch (error) {
     return next(error);
@@ -231,13 +238,17 @@ export const resendVerification = async (req, res, next) => {
       }
     }
 
-    await issueFreshOtpForUser(user);
+    const deliveryResult = await issueFreshOtpForUser(user);
+    const isDevFallback = Boolean(deliveryResult?.devFallback);
 
     return res.status(200).json({
       success: true,
       email: user.email,
       cooldownSeconds: 60,
-      message: 'A new 6-digit verification code has been sent to your email.',
+      deliveryMode: deliveryResult?.deliveryMode || 'smtp',
+      message: isDevFallback
+        ? 'Local dev mode: no SMTP or Email API key configured in server/.env. Check your backend terminal for the 6-digit code.'
+        : 'A new 6-digit verification code has been sent to your email.',
     });
   } catch (error) {
     return next(error);
@@ -274,8 +285,9 @@ export const login = async (req, res, next) => {
         !user.lastOtpSentAt || nowMs - new Date(user.lastOtpSentAt).getTime() >= OTP_RESEND_COOLDOWN_MS;
       const otpMissingOrExpired = !user.emailOtpExpiresAt || user.emailOtpExpiresAt < new Date();
 
+      let deliveryResult = null;
       if (otpMissingOrExpired && cooldownElapsed) {
-        await issueFreshOtpForUser(user);
+        deliveryResult = await issueFreshOtpForUser(user);
       }
 
       const cooldownSeconds =
@@ -283,12 +295,17 @@ export const login = async (req, res, next) => {
           ? Math.ceil((OTP_RESEND_COOLDOWN_MS - (nowMs - new Date(user.lastOtpSentAt).getTime())) / 1000)
           : 0;
 
+      const isDevFallback = Boolean(deliveryResult?.devFallback);
+
       return res.status(403).json({
         success: false,
         requiresVerification: true,
         email: user.email,
         cooldownSeconds,
-        message: 'Please verify your email address with the 6-digit code before signing in.',
+        deliveryMode: deliveryResult?.deliveryMode,
+        message: isDevFallback
+          ? 'Local dev mode: no SMTP/Email key in server/.env. Check backend terminal for the 6-digit code.'
+          : 'Please verify your email address with the 6-digit code before signing in.',
         errors: [],
       });
     }
