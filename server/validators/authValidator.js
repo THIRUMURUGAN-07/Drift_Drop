@@ -1,5 +1,14 @@
 import { body } from 'express-validator';
 
+const EMAIL_NORMALIZE_OPTS = {
+  all_lowercase: true,
+  gmail_remove_dots: false,
+  gmail_remove_subaddress: false,
+  outlookdotcom_remove_subaddress: false,
+  yahoo_remove_subaddress: false,
+  icloud_remove_subaddress: false,
+};
+
 export const registerValidator = [
   body('username')
     .trim()
@@ -16,7 +25,7 @@ export const registerValidator = [
     .withMessage('Email is required')
     .isEmail()
     .withMessage('Please provide a valid email address')
-    .normalizeEmail({ gmail_remove_dots: false }),
+    .normalizeEmail(EMAIL_NORMALIZE_OPTS),
 
   body('password')
     .notEmpty()
@@ -34,7 +43,7 @@ export const loginValidator = [
     .withMessage('Email is required')
     .isEmail()
     .withMessage('Please provide a valid email address')
-    .normalizeEmail({ gmail_remove_dots: false }),
+    .normalizeEmail(EMAIL_NORMALIZE_OPTS),
 
   body('password')
     .notEmpty()
@@ -48,7 +57,7 @@ export const verifyEmailValidator = [
     .withMessage('Email is required')
     .isEmail()
     .withMessage('Please provide a valid email address')
-    .normalizeEmail({ gmail_remove_dots: false }),
+    .normalizeEmail(EMAIL_NORMALIZE_OPTS),
 
   body('otp')
     .trim()
@@ -63,5 +72,5 @@ export const resendVerificationValidator = [
     .withMessage('Email is required')
     .isEmail()
     .withMessage('Please provide a valid email address')
-    .normalizeEmail({ gmail_remove_dots: false }),
+    .normalizeEmail(EMAIL_NORMALIZE_OPTS),
 ];

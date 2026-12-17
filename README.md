@@ -164,12 +164,16 @@ MONGO_URI=mongodb://127.0.0.1:27017/drift_drop
 JWT_SECRET=replace_with_a_strong_random_secret_at_least_32_chars
 JWT_EXPIRES_IN=2h
 CLIENT_URL=http://localhost:5173
-SMTP_HOST=smtp.example.com
-SMTP_PORT=587
-SMTP_SECURE=false
-SMTP_USER=your_smtp_username
-SMTP_PASS=your_smtp_password
-EMAIL_FROM=Drift Drop <no-reply@driftdrop.local>
+# Option A (Recommended on Railway / Cloud hosts): HTTPS Email API
+BREVO_API_KEY=xkeysib-xxxxxxxxx
+# RESEND_API_KEY=re_xxxxxxxxx
+EMAIL_FROM=Drift Drop <your_verified_sender@gmail.com>
+# Option B: Direct SMTP
+# SMTP_HOST=smtp.gmail.com
+# SMTP_PORT=587
+# SMTP_SECURE=false
+# SMTP_USER=your_email@gmail.com
+# SMTP_PASS=your_16_char_app_password
 ```
 
 ### `client/.env` (copy from `client/.env.example`)
@@ -213,8 +217,9 @@ VITE_TURN_PASS=
 6. Health check endpoint: `GET http://localhost:5000/api/health`.
 
 ### Troubleshooting Notes
+- **OTP Verification Emails Not Arriving:** Ensure either `BREVO_API_KEY` / `RESEND_API_KEY` (recommended on Railway where SMTP ports may be restricted) or valid `SMTP_*` variables are set in your backend environment, and `EMAIL_FROM` matches a verified sender in your email provider dashboard (`Drift Drop <you@domain.com>`). Gmail `+subaddress` aliases (`user+peer1@gmail.com`) are preserved for testing two verified accounts from one inbox.
 - **File Integrity Verification Mismatch:** Ensure both peers are running the latest build so binary packets include the 4-byte `packetIndex` header and respect the peer's SCTP `maxMessageSize`.
-- **Camera QR Scanner / Web Crypto:** Camera scanning and `window.crypto.subtle` require `https://` in production (or `http://localhost` in local dev). Use the encrypted share link paste box if testing without HTTPS on a LAN IP.
+- **Camera QR Scanner / Web Crypto:** Camera scanning and `window.crypto.subtle` require `https://` in production (or `http://localhost` in local dev). Use the Room Code or encrypted share link paste box if testing without HTTPS on a LAN IP.
 
 ---
 

@@ -4,9 +4,37 @@ import tls from 'tls';
 
 let cachedTransporter = null;
 
+const stripWrappingQuotes = (val) =>
+  String(val || '')
+    .trim()
+    .replace(/^["']+|["']+$/g, '')
+    .trim();
+
+const parseFromAddress = (rawFrom, fallbackEmail = 'onboarding@resend.dev') => {
+  const cleaned = stripWrappingQuotes(rawFrom);
+  if (!cleaned) {
+    return { name: 'Drift Drop', email: fallbackEmail, formatted: `Drift Drop <${fallbackEmail}>` };
+  }
+
+  const bracketMatch = cleaned.match(/^(.*?)\s*<([^>]+)>$/);
+  if (bracketMatch) {
+    const email = bracketMatch[2].trim();
+    const name = stripWrappingQuotes(bracketMatch[1]) || 'Drift Drop';
+    return { name, email, formatted: `${name} <${email}>` };
+  }
+
+  const bareEmailMatch = cleaned.match(/([^\s<>]+@[^\s<>]+\.[^\s<>]+)/);
+  if (bareEmailMatch) {
+    const email = bareEmailMatch[1].trim();
+    const name = stripWrappingQuotes(cleaned.replace(email, '').replace(/[<>]/g, '')) || 'Drift Drop';
+    return { name, email, formatted: `${name} <${email}>` };
+  }
+
+  return { name: 'Drift Drop', email: cleaned, formatted: cleaned };
+};
+
 const normalizeSmtpPass = (host, rawPass) => {
-  const trimmed = String(rawPass || '').trim();
-  // Google displays 16-char App Passwords with spaces ("xxxx xxxx xxxx xxxx"); strip spaces for Gmail SMTP
+  const trimmed = stripWrappingQuotes(rawPass);
   if (host.toLowerCase().includes('gmail')) {
     return trimmed.replace(/\s+/g, '');
   }
@@ -16,8 +44,8 @@ const normalizeSmtpPass = (host, rawPass) => {
 const getNodemailerTransporter = async () => {
   if (cachedTransporter) return cachedTransporter;
 
-  const host = (process.env.SMTP_HOST || '').trim();
-  const user = (process.env.SMTP_USER || '').trim();
+  const host = stripWrappingQuotes(process.env.SMTP_HOST);
+  const user = stripWrappingQuotes(process.env.SMTP_USER);
   const pass = normalizeSmtpPass(host, process.env.SMTP_PASS);
   const port = Number(process.env.SMTP_PORT || 587);
   const secure = String(process.env.SMTP_SECURE || 'false').toLowerCase() === 'true' || port === 465;
@@ -41,7 +69,7 @@ const getNodemailerTransporter = async () => {
   }
 };
 
-const sendViaResendApi = async ({ apiKey, from, to, subject, text, html }) => {
+const sendViaResendApi = async ({ apiKey, sender, to, subject, text, html }) => {
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: {
@@ -49,7 +77,7 @@ const sendViaResendApi = async ({ apiKey, from, to, subject, text, html }) => {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      from,
+      from: sender.formatted,
       to: [to],
       subject,
       text,
@@ -59,15 +87,14 @@ const sendViaResendApi = async ({ apiKey, from, to, subject, text, html }) => {
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    throw new Error(`Resend API error (${res.status}): ${errText.slice(0, 200)}`);
+    throw new Error(`Resend API error (${res.status}): ${errText.slice(0, 240)}`);
   }
 };
 
-const sendViaBrevoApi = async ({ apiKey, from, to, subject, text, html }) => {
-  const emailMatch = from.match(/^(.*?)\s*<([^>]+)>$/);
-  const sender = emailMatch
-    ? { name: emailMatch[1].replace(/["']/g, '').trim() || 'Drift Drop', email: emailMatch[2].trim() }
-    : { name: 'Drift Drop', email: from.trim() };
+const sendViaBrevoApi = async ({ apiKey, sender, to, subject, text, html }) => {
+  if (!sender.email || !sender.email.includes('@')) {
+    throw new Error('EMAIL_FROM must include a valid verified sender email address for Brevo');
+  }
 
   const res = await fetch('https://api.brevo.com/v3/smtp/email', {
     method: 'POST',
@@ -77,7 +104,7 @@ const sendViaBrevoApi = async ({ apiKey, from, to, subject, text, html }) => {
       Accept: 'application/json',
     },
     body: JSON.stringify({
-      sender,
+      sender: { name: sender.name, email: sender.email },
       to: [{ email: to }],
       subject,
       textContent: text,
@@ -87,7 +114,7 @@ const sendViaBrevoApi = async ({ apiKey, from, to, subject, text, html }) => {
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    throw new Error(`Brevo API error (${res.status}): ${errText.slice(0, 200)}`);
+    throw new Error(`Brevo API error (${res.status}): ${errText.slice(0, 240)}`);
   }
 };
 
@@ -234,7 +261,6 @@ export const sendRawSmtpMail = ({ host, port, secure, user, pass, from, to, subj
             const authToken = Buffer.from(`\0${user}\0${pass}`, 'utf8').toString('base64');
             await sendCommand(`AUTH PLAIN ${authToken}`, '235');
           } catch {
-            // Fallback to AUTH LOGIN if PLAIN is rejected
             await sendCommand('AUTH LOGIN', '334');
             await sendCommand(Buffer.from(user, 'utf8').toString('base64'), '334');
             await sendCommand(Buffer.from(pass, 'utf8').toString('base64'), '235');
@@ -268,7 +294,6 @@ export const sendRawSmtpMail = ({ host, port, secure, user, pass, from, to, subj
           `--${boundary}--`,
         ];
 
-        // RFC 5321 dot-stuffing: prefix any leading '.' with another '.'
         const stuffedBody = messageLines
           .map((l) => (l.startsWith('.') ? `.${l}` : l))
           .join('\r\n');
@@ -283,14 +308,18 @@ export const sendRawSmtpMail = ({ host, port, secure, user, pass, from, to, subj
   });
 
 export const sendVerificationOtpEmail = async ({ to, username, otp }) => {
-  const resendApiKey = (process.env.RESEND_API_KEY || '').trim();
-  const brevoApiKey = (process.env.BREVO_API_KEY || '').trim();
-  const host = (process.env.SMTP_HOST || '').trim();
-  const user = (process.env.SMTP_USER || '').trim();
+  const resendApiKey = stripWrappingQuotes(process.env.RESEND_API_KEY);
+  const brevoApiKey = stripWrappingQuotes(process.env.BREVO_API_KEY);
+  const host = stripWrappingQuotes(process.env.SMTP_HOST);
+  const user = stripWrappingQuotes(process.env.SMTP_USER);
   const pass = normalizeSmtpPass(host, process.env.SMTP_PASS);
   const port = Number(process.env.SMTP_PORT || 587);
   const secure = String(process.env.SMTP_SECURE || 'false').toLowerCase() === 'true' || port === 465;
-  const fromAddress = (process.env.EMAIL_FROM || user || 'Drift Drop <onboarding@resend.dev>').trim();
+
+  const parsedSender = parseFromAddress(
+    process.env.EMAIL_FROM || user,
+    'onboarding@resend.dev'
+  );
 
   const subject = 'Drift Drop — Verify your email address';
   const text = [
@@ -313,12 +342,12 @@ export const sendVerificationOtpEmail = async ({ to, username, otp }) => {
 
   try {
     if (resendApiKey) {
-      await sendViaResendApi({ apiKey: resendApiKey, from: fromAddress, to, subject, text, html });
+      await sendViaResendApi({ apiKey: resendApiKey, sender: parsedSender, to, subject, text, html });
       return { delivered: true, devFallback: false, deliveryMode: 'http-api' };
     }
 
     if (brevoApiKey) {
-      await sendViaBrevoApi({ apiKey: brevoApiKey, from: fromAddress, to, subject, text, html });
+      await sendViaBrevoApi({ apiKey: brevoApiKey, sender: parsedSender, to, subject, text, html });
       return { delivered: true, devFallback: false, deliveryMode: 'http-api' };
     }
 
@@ -329,7 +358,7 @@ export const sendVerificationOtpEmail = async ({ to, username, otp }) => {
         );
       }
       console.info(
-        `\n================ [DRIFT DROP DEV OTP] ================\nRecipient: ${to}\nCode: ${otp}\n(Configure SMTP_HOST/SMTP_USER/SMTP_PASS or RESEND_API_KEY in server/.env to send real emails)\n======================================================\n`
+        `\n================ [DRIFT DROP DEV OTP] ================\nRecipient: ${to}\nCode: ${otp}\n(Configure BREVO_API_KEY / RESEND_API_KEY / SMTP_* in server/.env to send real emails)\n======================================================\n`
       );
       return { delivered: false, devFallback: true, deliveryMode: 'dev-console' };
     }
@@ -337,7 +366,7 @@ export const sendVerificationOtpEmail = async ({ to, username, otp }) => {
     const transporter = await getNodemailerTransporter();
     if (transporter) {
       await transporter.sendMail({
-        from: fromAddress,
+        from: parsedSender.formatted,
         to,
         subject,
         text,
@@ -352,7 +381,7 @@ export const sendVerificationOtpEmail = async ({ to, username, otp }) => {
       secure,
       user,
       pass,
-      from: fromAddress,
+      from: parsedSender.formatted,
       to,
       subject,
       text,

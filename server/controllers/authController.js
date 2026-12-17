@@ -61,8 +61,16 @@ export const register = async (req, res, next) => {
   try {
     const { username, email, password } = req.body;
 
-    const existingEmail = await User.findOne({ email }).select('_id');
+    const existingEmail = await User.findOne({ email }).select('_id isEmailVerified');
     if (existingEmail) {
+      if (!existingEmail.isEmailVerified) {
+        return res.status(400).json({
+          success: false,
+          message:
+            'This email is already registered and awaiting verification. Switch to Sign In to enter or resend your verification code.',
+          errors: [{ field: 'email', message: 'Account pending email verification' }],
+        });
+      }
       return res.status(400).json({
         success: false,
         message: 'An account with this email already exists',
@@ -283,16 +291,16 @@ export const login = async (req, res, next) => {
       const nowMs = Date.now();
       const cooldownElapsed =
         !user.lastOtpSentAt || nowMs - new Date(user.lastOtpSentAt).getTime() >= OTP_RESEND_COOLDOWN_MS;
-      const otpMissingOrExpired = !user.emailOtpExpiresAt || user.emailOtpExpiresAt < new Date();
 
       let deliveryResult = null;
-      if (otpMissingOrExpired && cooldownElapsed) {
+      if (cooldownElapsed) {
         deliveryResult = await issueFreshOtpForUser(user);
       }
 
+      const afterMs = Date.now();
       const cooldownSeconds =
-        user.lastOtpSentAt && nowMs - new Date(user.lastOtpSentAt).getTime() < OTP_RESEND_COOLDOWN_MS
-          ? Math.ceil((OTP_RESEND_COOLDOWN_MS - (nowMs - new Date(user.lastOtpSentAt).getTime())) / 1000)
+        user.lastOtpSentAt && afterMs - new Date(user.lastOtpSentAt).getTime() < OTP_RESEND_COOLDOWN_MS
+          ? Math.ceil((OTP_RESEND_COOLDOWN_MS - (afterMs - new Date(user.lastOtpSentAt).getTime())) / 1000)
           : 0;
 
       const isDevFallback = Boolean(deliveryResult?.devFallback);
