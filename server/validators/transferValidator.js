@@ -3,6 +3,7 @@ import { body, param } from 'express-validator';
 export const ALLOWED_STATUSES = [
   'PENDING_ACCEPT',
   'IN_PROGRESS',
+  'PAUSED',
   'COMPLETED',
   'REJECTED',
   'FAILED',
@@ -45,27 +46,39 @@ const filesArrayRules = [
 export const createTransferValidator = [...filesArrayRules];
 
 export const createBatchValidator = [
-  param('sessionId')
-    .isUUID()
-    .withMessage('sessionId must be a valid UUID'),
+  param('sessionId').isUUID().withMessage('sessionId must be a valid UUID'),
   ...filesArrayRules,
 ];
 
 export const sessionIdParamValidator = [
-  param('sessionId')
-    .isUUID()
-    .withMessage('sessionId must be a valid UUID'),
+  param('sessionId').isUUID().withMessage('sessionId must be a valid UUID'),
+];
+
+export const joinByCodeValidator = [
+  body('code')
+    .isString()
+    .withMessage('Room code is required')
+    .trim()
+    .isLength({ min: 8, max: 12 })
+    .withMessage('Room code must be 8 characters (XXXX-XXXX)'),
+];
+
+export const directInviteValidator = [
+  body('friendId').isMongoId().withMessage('friendId must be a valid user identifier'),
+];
+
+export const respondDirectInviteValidator = [
+  param('sessionId').isUUID().withMessage('sessionId must be a valid UUID'),
+  body('action')
+    .isString()
+    .isIn(['ACCEPT', 'DECLINE'])
+    .withMessage('action must be ACCEPT or DECLINE'),
 ];
 
 export const updateTransferStatusValidator = [
-  param('sessionId')
-    .isUUID()
-    .withMessage('sessionId must be a valid UUID'),
+  param('sessionId').isUUID().withMessage('sessionId must be a valid UUID'),
 
-  body('batchId')
-    .optional()
-    .isUUID()
-    .withMessage('batchId must be a valid UUID'),
+  body('batchId').optional().isUUID().withMessage('batchId must be a valid UUID'),
 
   body('status')
     .isString()
@@ -75,9 +88,7 @@ export const updateTransferStatusValidator = [
 ];
 
 export const updateBatchStatusValidator = [
-  param('batchId')
-    .isUUID()
-    .withMessage('batchId must be a valid UUID'),
+  param('batchId').isUUID().withMessage('batchId must be a valid UUID'),
 
   body('status')
     .isString()

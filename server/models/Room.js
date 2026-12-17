@@ -8,6 +8,11 @@ const roomSchema = new mongoose.Schema(
       unique: true,
       index: true,
     },
+    connectionMode: {
+      type: String,
+      enum: ['QR_LINK', 'ROOM_CODE', 'FRIEND_DIRECT'],
+      default: 'QR_LINK',
+    },
     host: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
@@ -22,6 +27,16 @@ const roomSchema = new mongoose.Schema(
       type: String,
       required: true,
       select: false,
+    },
+    roomCodeHash: {
+      type: String,
+      default: null,
+      select: false,
+      index: true,
+    },
+    roomCodeExpiresAt: {
+      type: Date,
+      default: null,
     },
     isLocked: {
       type: Boolean,

@@ -40,3 +40,28 @@ export const loginValidator = [
     .notEmpty()
     .withMessage('Password is required'),
 ];
+
+export const verifyEmailValidator = [
+  body('email')
+    .trim()
+    .notEmpty()
+    .withMessage('Email is required')
+    .isEmail()
+    .withMessage('Please provide a valid email address')
+    .normalizeEmail({ gmail_remove_dots: false }),
+
+  body('otp')
+    .trim()
+    .matches(/^\d{6}$/)
+    .withMessage('Verification code must be a 6-digit number'),
+];
+
+export const resendVerificationValidator = [
+  body('email')
+    .trim()
+    .notEmpty()
+    .withMessage('Email is required')
+    .isEmail()
+    .withMessage('Please provide a valid email address')
+    .normalizeEmail({ gmail_remove_dots: false }),
+];

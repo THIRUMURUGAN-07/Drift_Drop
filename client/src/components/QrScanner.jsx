@@ -1,18 +1,31 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Html5Qrcode } from 'html5-qrcode';
-import { ArrowRight, Camera, CameraOff, Link2 } from 'lucide-react';
+import { ArrowRight, Camera, CameraOff, KeyRound, Link2 } from 'lucide-react';
 import { parseShareLink } from '../utils/crypto.js';
 import { useTransfer } from '../context/TransferContext.jsx';
 
+const formatCodeInput = (value) => {
+  const cleaned = String(value || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 8);
+  if (cleaned.length > 4) {
+    return `${cleaned.slice(0, 4)}-${cleaned.slice(4)}`;
+  }
+  return cleaned;
+};
+
 const QrScanner = () => {
   const navigate = useNavigate();
-  const { clearLeftRoomGuard } = useTransfer();
+  const { clearLeftRoomGuard, joinRoomByShortCode } = useTransfer();
   const readerId = useId().replace(/:/g, '_');
   const scannerRef = useRef(null);
 
   const [scanning, setScanning] = useState(false);
   const [manualUrl, setManualUrl] = useState('');
+  const [roomCodeInput, setRoomCodeInput] = useState('');
+  const [codeBusy, setCodeBusy] = useState(false);
   const [error, setError] = useState('');
 
   const stopScanner = async () => {
@@ -75,7 +88,7 @@ const QrScanner = () => {
     } catch (err) {
       setScanning(false);
       setError(
-        err?.message || 'Unable to access camera. Paste the encrypted share link below instead.'
+        err?.message || 'Unable to access camera. Use Room Code or share link below instead.'
       );
     }
   };
@@ -85,8 +98,60 @@ const QrScanner = () => {
     navigateFromShareInput(manualUrl);
   };
 
+  const handleCodeSubmit = async (e) => {
+    e.preventDefault();
+    const cleaned = roomCodeInput.replace(/[^A-Z0-9]/g, '');
+    if (cleaned.length !== 8) {
+      setError('Enter the full 8-character Room Code (XXXX-XXXX).');
+      return;
+    }
+
+    setError('');
+    setCodeBusy(true);
+    try {
+      await stopScanner();
+      const targetSessionId = await joinRoomByShortCode(roomCodeInput);
+      if (targetSessionId) {
+        navigate(`/receive/${targetSessionId}`);
+      }
+    } catch (err) {
+      setError(err.response?.data?.message || err.message || 'Unable to join room with that code');
+    } finally {
+      setCodeBusy(false);
+    }
+  };
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+      {/* Short Room Code Join */}
+      <form onSubmit={handleCodeSubmit} className="card-elevated" style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+          <KeyRound size={15} style={{ color: '#FFFFFF' }} />
+          <label className="field-label" htmlFor="join-room-code" style={{ margin: 0, color: '#FFFFFF' }}>
+            Join with Room Code
+          </label>
+        </div>
+        <p style={{ fontSize: '0.78rem', color: '#737373' }}>
+          Enter the 8-character code shown on the sender&apos;s screen (e.g., ABCD-EF23)
+        </p>
+        <div style={{ display: 'flex', gap: '0.6rem' }}>
+          <input
+            id="join-room-code"
+            type="text"
+            className="input input-mono"
+            placeholder="XXXX-XXXX"
+            value={roomCodeInput}
+            onChange={(e) => setRoomCodeInput(formatCodeInput(e.target.value))}
+            maxLength={9}
+            style={{ letterSpacing: '0.16em', fontWeight: 700, fontSize: '1rem' }}
+          />
+          <button type="submit" className="btn-primary" disabled={codeBusy} style={{ flexShrink: 0 }}>
+            <span>{codeBusy ? 'Joining…' : 'Join Room'}</span>
+            <ArrowRight size={16} />
+          </button>
+        </div>
+      </form>
+
       <div
         style={{
           display: 'flex',

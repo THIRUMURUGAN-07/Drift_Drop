@@ -7,6 +7,8 @@ import { Server } from 'socket.io';
 import connectDB from './config/db.js';
 import authRoutes from './routes/authRoutes.js';
 import transferRoutes from './routes/transferRoutes.js';
+import roomRoutes from './routes/roomRoutes.js';
+import friendRoutes from './routes/friendRoutes.js';
 import registerSignalingHandler from './sockets/signalingHandler.js';
 import { sanitizeRequest } from './middlewares/validateRequest.js';
 import { notFoundHandler, errorHandler } from './middlewares/errorMiddleware.js';
@@ -70,6 +72,8 @@ app.get('/api/health', (req, res) => {
 // Control plane API routes
 app.use('/api/auth', authRoutes);
 app.use('/api/transfers', transferRoutes);
+app.use('/api/rooms', roomRoutes);
+app.use('/api/friends', friendRoutes);
 
 // Initialize Socket.IO for WebRTC signaling
 const io = new Server(httpServer, {

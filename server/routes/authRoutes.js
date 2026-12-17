@@ -1,7 +1,19 @@
 import express from 'express';
 import rateLimit from 'express-rate-limit';
-import { register, login, getMe, getPublicKey } from '../controllers/authController.js';
-import { registerValidator, loginValidator } from '../validators/authValidator.js';
+import {
+  getMe,
+  getPublicKey,
+  login,
+  register,
+  resendVerification,
+  verifyEmail,
+} from '../controllers/authController.js';
+import {
+  loginValidator,
+  registerValidator,
+  resendVerificationValidator,
+  verifyEmailValidator,
+} from '../validators/authValidator.js';
 import validateRequest, { sanitizeRequest } from '../middlewares/validateRequest.js';
 import decryptAuthPayload from '../middlewares/decryptAuthPayload.js';
 import { protect } from '../middlewares/authMiddleware.js';
@@ -10,12 +22,24 @@ const router = express.Router();
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 10,
+  max: 15,
   standardHeaders: true,
   legacyHeaders: false,
   message: {
     success: false,
     message: 'Too many authentication attempts. Please wait 15 minutes and try again.',
+    errors: [],
+  },
+});
+
+const otpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 12,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: 'Too many verification requests. Please wait 15 minutes and try again.',
     errors: [],
   },
 });
@@ -38,6 +62,24 @@ router.post(
   loginValidator,
   validateRequest,
   login
+);
+router.post(
+  '/verify-email',
+  otpLimiter,
+  decryptAuthPayload,
+  sanitizeRequest,
+  verifyEmailValidator,
+  validateRequest,
+  verifyEmail
+);
+router.post(
+  '/resend-verification',
+  otpLimiter,
+  decryptAuthPayload,
+  sanitizeRequest,
+  resendVerificationValidator,
+  validateRequest,
+  resendVerification
 );
 router.get('/me', protect, getMe);
 

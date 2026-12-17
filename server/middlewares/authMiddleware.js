@@ -34,13 +34,24 @@ export const protect = async (req, res, next) => {
       });
     }
 
+    if (!user.isEmailVerified) {
+      return res.status(403).json({
+        success: false,
+        requiresVerification: true,
+        email: user.email,
+        message: 'Email verification is required to access this resource.',
+        errors: [],
+      });
+    }
+
     req.user = {
       id: user._id.toString(),
       username: user.username,
       email: user.email,
+      isEmailVerified: Boolean(user.isEmailVerified),
     };
     return next();
-  } catch (error) {
+  } catch {
     return res.status(401).json({
       success: false,
       message: 'Invalid or expired authentication token.',

@@ -59,10 +59,20 @@ export const AuthProvider = ({ children }) => {
 
   const register = async (username, email, password) => {
     const { data } = await postEncryptedAuth('/auth/register', { username, email, password });
+    return data;
+  };
+
+  const verifyEmail = async (email, otp) => {
+    const { data } = await postEncryptedAuth('/auth/verify-email', { email, otp });
     localStorage.setItem('drift_drop_token', data.token);
     localStorage.setItem('drift_drop_user', JSON.stringify(data.user));
     setToken(data.token);
     setUser(data.user);
+    return data;
+  };
+
+  const resendVerification = async (email) => {
+    const { data } = await postEncryptedAuth('/auth/resend-verification', { email });
     return data;
   };
 
@@ -86,7 +96,18 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, token, loading, login, register, logout }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        token,
+        loading,
+        login,
+        register,
+        verifyEmail,
+        resendVerification,
+        logout,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

@@ -3,12 +3,19 @@ import { v4 as uuidv4 } from 'uuid';
 import User from '../models/User.js';
 import Room from '../models/Room.js';
 import TransferLog from '../models/TransferLog.js';
+import Friendship from '../models/Friendship.js';
 import { verifyToken } from '../middlewares/authMiddleware.js';
+import { addUserSocket, removeUserSocket } from '../utils/presenceStore.js';
+import {
+  markRoomActive,
+  markRoomClosed,
+  recordRoomBatchOutcome,
+} from '../utils/roomLogHelper.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const VALID_ROLES = new Set(['sender', 'receiver']);
 const SOCKET_WINDOW_MS = 10_000;
-const SOCKET_MAX_EVENTS_PER_WINDOW = 120;
+const SOCKET_MAX_EVENTS_PER_WINDOW = 140;
 
 const isValidUuid = (id) => typeof id === 'string' && UUID_REGEX.test(id);
 
@@ -66,29 +73,32 @@ const checkSocketRateLimit = (socket) => {
   return true;
 };
 
-const emitTransferLogUpdated = async (io, transferId) => {
-  const populated = await TransferLog.findById(transferId)
-    .select('-__v')
-    .populate('sender', 'username')
-    .populate('receiver', 'username');
+const broadcastPresenceToFriends = async (io, userId, username, isOnline) => {
+  try {
+    const accepted = await Friendship.find({
+      status: 'ACCEPTED',
+      $or: [{ requester: userId }, { recipient: userId }],
+    }).select('requester recipient');
 
-  if (!populated) return null;
+    for (const rel of accepted) {
+      const friendId =
+        rel.requester.toString() === userId
+          ? rel.recipient.toString()
+          : rel.requester.toString();
 
-  const senderId = populated.sender?._id?.toString();
-  const receiverId = populated.receiver?._id?.toString();
-
-  if (senderId) {
-    io.to(`user:${senderId}`).emit('transfer-log-updated', { transfer: populated });
+      io.to(`user:${friendId}`).emit('friend-presence-updated', {
+        userId,
+        username,
+        isOnline,
+      });
+    }
+  } catch {
+    // Presence notification errors must not disrupt signaling
   }
-  if (receiverId && receiverId !== senderId) {
-    io.to(`user:${receiverId}`).emit('transfer-log-updated', { transfer: populated });
-  }
-
-  return populated;
 };
 
 const registerSignalingHandler = (io) => {
-  // Canonical room map keyed by sessionId -> { hostId, hostUsername, hostSocketId, guestId, guestUsername, guestSocketId, activeBatch }
+  // Canonical room map keyed by sessionId
   const activeRooms = new Map();
 
   io.use(async (socket, next) => {
@@ -103,6 +113,9 @@ const registerSignalingHandler = (io) => {
       if (!user) {
         return next(new Error('Authentication error: user not found'));
       }
+      if (!user.isEmailVerified) {
+        return next(new Error('Authentication error: email verification required'));
+      }
 
       socket.user = {
         id: user._id.toString(),
@@ -115,8 +128,13 @@ const registerSignalingHandler = (io) => {
     }
   });
 
-  io.on('connection', (socket) => {
+  io.on('connection', async (socket) => {
     socket.join(`user:${socket.user.id}`);
+
+    const { becameOnline } = addUserSocket(socket.user.id, socket.id);
+    if (becameOnline) {
+      broadcastPresenceToFriends(io, socket.user.id, socket.user.username, true);
+    }
 
     const emitSignalError = (event, reason, ack, status = 400) => {
       socket.emit('signal-error', { event, reason, status });
@@ -138,10 +156,6 @@ const registerSignalingHandler = (io) => {
       return true;
     };
 
-    /**
-     * Resolves canonical room by sessionId, verifies socket.user.id is one of the two bound
-     * participants (host or guest), and refreshes their socketId cleanly on reconnect.
-     */
     const resolveBoundParticipant = async (event, sessionId, ack) => {
       if (!isValidUuid(sessionId)) {
         emitSignalError(event, 'Invalid room sessionId', ack, 400);
@@ -150,7 +164,6 @@ const registerSignalingHandler = (io) => {
 
       let room = activeRooms.get(sessionId);
       if (!room) {
-        // Hydrate from MongoDB if server restarted while peers were active
         const roomDoc = await Room.findOne({ sessionId })
           .populate('host', 'username')
           .populate('guest', 'username');
@@ -167,6 +180,7 @@ const registerSignalingHandler = (io) => {
           guestId: roomDoc.guest?._id?.toString() || null,
           guestUsername: roomDoc.guest?.username || null,
           guestSocketId: null,
+          connectionMode: roomDoc.connectionMode || 'QR_LINK',
           activeBatch: null,
         };
         activeRooms.set(sessionId, room);
@@ -180,7 +194,6 @@ const registerSignalingHandler = (io) => {
         return null;
       }
 
-      // Refresh socket binding if the authenticated participant reconnected cleanly
       if (isHost && room.hostSocketId !== socket.id) {
         room.hostSocketId = socket.id;
         socket.join(sessionId);
@@ -246,6 +259,7 @@ const registerSignalingHandler = (io) => {
             guestId: existingGuestId,
             guestUsername: roomDoc.guest?.username || null,
             guestSocketId: null,
+            connectionMode: roomDoc.connectionMode || 'QR_LINK',
             activeBatch: null,
           };
           activeRooms.set(sessionId, room);
@@ -262,29 +276,51 @@ const registerSignalingHandler = (io) => {
 
         if (role === 'receiver') {
           if (hostId === socket.user.id) {
-            emitSignalError('join-room', '403 Unauthorized Room Access: host cannot join as guest', ack, 403);
+            emitSignalError(
+              'join-room',
+              '403 Unauthorized Room Access: host cannot join as guest',
+              ack,
+              403
+            );
             return;
           }
 
           if (roomDoc.isLocked && existingGuestId && existingGuestId !== socket.user.id) {
-            emitSignalError('join-room', '403 Unauthorized Room Access: room is locked to its paired peers', ack, 403);
+            emitSignalError(
+              'join-room',
+              '403 Unauthorized Room Access: room is locked to its paired peers',
+              ack,
+              403
+            );
             return;
           }
 
           if (typeof roomAccessToken !== 'string' || !roomAccessToken.trim()) {
-            emitSignalError('join-room', '403 Unauthorized Room Access: missing room access token', ack, 403);
+            emitSignalError(
+              'join-room',
+              '403 Unauthorized Room Access: missing room access token',
+              ack,
+              403
+            );
             return;
           }
 
           const providedHash = hashRoomToken(roomAccessToken);
           if (!safeHashEqual(providedHash, roomDoc.roomTokenHash)) {
-            emitSignalError('join-room', '403 Unauthorized Room Access: invalid room access token', ack, 403);
+            emitSignalError(
+              'join-room',
+              '403 Unauthorized Room Access: invalid room access token',
+              ack,
+              403
+            );
             return;
           }
 
           if (!roomDoc.isLocked || !existingGuestId) {
             roomDoc.guest = socket.user.id;
             roomDoc.isLocked = true;
+            roomDoc.roomCodeHash = null;
+            roomDoc.roomCodeExpiresAt = null;
             await roomDoc.save();
 
             const initialBatch = await TransferLog.findOne({ parentSessionId: sessionId }).sort({
@@ -293,14 +329,21 @@ const registerSignalingHandler = (io) => {
             if (initialBatch && !initialBatch.receiver) {
               initialBatch.receiver = socket.user.id;
               await initialBatch.save();
-              await emitTransferLogUpdated(io, initialBatch._id);
             }
           }
+
+          await markRoomActive(io, {
+            roomId: sessionId,
+            guestId: socket.user.id,
+            connectionMode: roomDoc.connectionMode,
+          });
 
           room.guestId = socket.user.id;
           room.guestUsername = socket.user.username;
           room.guestSocketId = socket.id;
         }
+
+        room.connectionMode = roomDoc.connectionMode || room.connectionMode;
 
         socket.join(sessionId);
         socket.data.sessionId = sessionId;
@@ -324,6 +367,7 @@ const registerSignalingHandler = (io) => {
           ? {
               ...latestBatch.toObject(),
               isLocked: roomDoc.isLocked,
+              connectionMode: roomDoc.connectionMode,
               host: { _id: room.hostId, username: room.hostUsername },
               guest: room.guestId ? { _id: room.guestId, username: room.guestUsername } : null,
             }
@@ -333,15 +377,16 @@ const registerSignalingHandler = (io) => {
           sessionId,
           role,
           initiator: role === 'sender',
+          connectionMode: roomDoc.connectionMode,
           peerConnected: Boolean(room.hostSocketId && room.guestSocketId),
           transfer: cleanTransfer,
         });
 
-        // Notify both sides unambiguously when both host and guest are present:
         // Host is ALWAYS initiator: true, Guest is ALWAYS initiator: false
         if (room.hostSocketId && room.guestSocketId) {
           io.to(room.hostSocketId).emit('peer-joined', {
             sessionId,
+            connectionMode: roomDoc.connectionMode,
             peerId: room.guestId,
             peerUsername: room.guestUsername,
             peer: { id: room.guestId, username: room.guestUsername },
@@ -349,6 +394,7 @@ const registerSignalingHandler = (io) => {
           });
           io.to(room.guestSocketId).emit('peer-joined', {
             sessionId,
+            connectionMode: roomDoc.connectionMode,
             peerId: room.hostId,
             peerUsername: room.hostUsername,
             peer: { id: room.hostId, username: room.hostUsername },
@@ -360,6 +406,30 @@ const registerSignalingHandler = (io) => {
       } catch {
         emitSignalError('join-room', 'Failed to join transfer room', ack, 500);
       }
+    });
+
+    // Relay ephemeral ECDH P-256 public key strictly between paired room peers (never stored)
+    socket.on('ecdh-public-key', async (payload) => {
+      if (!guardPayload('ecdh-public-key', payload)) return;
+      const { sessionId, publicKeySpki } = payload;
+
+      const auth = await resolveBoundParticipant('ecdh-public-key', sessionId);
+      if (!auth) return;
+
+      if (
+        typeof publicKeySpki !== 'string' ||
+        publicKeySpki.length < 24 ||
+        publicKeySpki.length > 512
+      ) {
+        emitSignalError('ecdh-public-key', 'Invalid key exchange payload', null, 400);
+        return;
+      }
+
+      emitToPeerSocket(auth.targetSocketId, 'ecdh-public-key', {
+        sessionId,
+        publicKeySpki,
+        from: { id: socket.user.id, username: socket.user.username },
+      });
     });
 
     const handleAccept = async (payload, ack) => {
@@ -381,7 +451,7 @@ const registerSignalingHandler = (io) => {
           return;
         }
 
-        if (transfer.status === 'REJECTED' || transfer.status === 'COMPLETED') {
+        if (transfer.status === 'REJECTED' || transfer.status === 'COMPLETED' || transfer.status === 'CANCELLED') {
           emitSignalError('accept-transfer', `Cannot accept transfer in state ${transfer.status}`, ack, 400);
           return;
         }
@@ -399,8 +469,6 @@ const registerSignalingHandler = (io) => {
           senderId: updated.sender._id.toString(),
           receiverId: socket.user.id,
         };
-
-        await emitTransferLogUpdated(io, updated._id);
 
         const acceptPayload = {
           sessionId,
@@ -456,7 +524,15 @@ const registerSignalingHandler = (io) => {
           .populate('sender', 'username')
           .populate('receiver', 'username');
 
-        await emitTransferLogUpdated(io, updated._id);
+        await recordRoomBatchOutcome(io, {
+          roomId: sessionId,
+          batchId: updated.batchId,
+          senderId: updated.sender._id,
+          receiverId: socket.user.id,
+          fileCount: updated.files?.length || 0,
+          totalBytes: updated.totalSize || 0,
+          status: 'REJECTED',
+        });
 
         emitToPeerSocket(auth.targetSocketId, 'transfer-rejected', {
           sessionId,
@@ -473,6 +549,74 @@ const registerSignalingHandler = (io) => {
         if (typeof ack === 'function') ack({ ok: true, batchId: updated.batchId, status: updated.status });
       } catch {
         emitSignalError('reject-transfer', 'Failed to decline transfer', ack, 500);
+      }
+    };
+
+    const handlePause = async (payload, ack) => {
+      if (!guardPayload('pause-transfer', payload, ack)) return;
+      const { sessionId, batchId } = payload;
+
+      const auth = await resolveBoundParticipant('pause-transfer', sessionId, ack);
+      if (!auth) return;
+
+      try {
+        const transfer = await findTargetBatch(sessionId, batchId || auth.room.activeBatch?.batchId);
+        if (!transfer) {
+          emitSignalError('pause-transfer', 'Transfer batch not found', ack, 404);
+          return;
+        }
+
+        if (transfer.status !== 'IN_PROGRESS') {
+          emitSignalError('pause-transfer', `Cannot pause transfer in state ${transfer.status}`, ack, 400);
+          return;
+        }
+
+        transfer.status = 'PAUSED';
+        await transfer.save();
+
+        emitToPeerSocket(auth.targetSocketId, 'transfer-paused', {
+          sessionId,
+          batchId: transfer.batchId,
+          pausedBy: { id: socket.user.id, username: socket.user.username },
+        });
+
+        if (typeof ack === 'function') ack({ ok: true, batchId: transfer.batchId, status: 'PAUSED' });
+      } catch {
+        emitSignalError('pause-transfer', 'Failed to pause transfer', ack, 500);
+      }
+    };
+
+    const handleResume = async (payload, ack) => {
+      if (!guardPayload('resume-transfer', payload, ack)) return;
+      const { sessionId, batchId } = payload;
+
+      const auth = await resolveBoundParticipant('resume-transfer', sessionId, ack);
+      if (!auth) return;
+
+      try {
+        const transfer = await findTargetBatch(sessionId, batchId || auth.room.activeBatch?.batchId);
+        if (!transfer) {
+          emitSignalError('resume-transfer', 'Transfer batch not found', ack, 404);
+          return;
+        }
+
+        if (transfer.status !== 'PAUSED') {
+          emitSignalError('resume-transfer', `Cannot resume transfer in state ${transfer.status}`, ack, 400);
+          return;
+        }
+
+        transfer.status = 'IN_PROGRESS';
+        await transfer.save();
+
+        emitToPeerSocket(auth.targetSocketId, 'transfer-resumed', {
+          sessionId,
+          batchId: transfer.batchId,
+          resumedBy: { id: socket.user.id, username: socket.user.username },
+        });
+
+        if (typeof ack === 'function') ack({ ok: true, batchId: transfer.batchId, status: 'IN_PROGRESS' });
+      } catch {
+        emitSignalError('resume-transfer', 'Failed to resume transfer', ack, 500);
       }
     };
 
@@ -498,7 +642,16 @@ const registerSignalingHandler = (io) => {
         if (transfer.status !== 'COMPLETED' && transfer.status !== 'REJECTED') {
           transfer.status = 'CANCELLED';
           await transfer.save();
-          await emitTransferLogUpdated(io, transfer._id);
+
+          await recordRoomBatchOutcome(io, {
+            roomId: sessionId,
+            batchId: transfer.batchId,
+            senderId: transfer.sender,
+            receiverId: transfer.receiver,
+            fileCount: transfer.files?.length || 0,
+            totalBytes: transfer.totalSize || 0,
+            status: 'CANCELLED',
+          });
         }
 
         emitToPeerSocket(auth.targetSocketId, 'transfer-cancelled', {
@@ -544,6 +697,22 @@ const registerSignalingHandler = (io) => {
           return;
         }
 
+        const conflictBatch = await TransferLog.findOne({
+          parentSessionId: sessionId,
+          batchId: { $ne: clientBatchId || '' },
+          status: { $in: ['PENDING_ACCEPT', 'IN_PROGRESS', 'PAUSED'] },
+        }).select('batchId');
+
+        if (conflictBatch) {
+          emitSignalError(
+            'new-batch-offer',
+            'A transfer is already active in this room — wait for it to finish',
+            ack,
+            409
+          );
+          return;
+        }
+
         const totalSize = sanitizedFiles.reduce((acc, f) => acc + f.fileSize, 0);
         const receiverId = auth.isBoundHost ? auth.room.guestId : auth.room.hostId;
         const receiverUsername = auth.isBoundHost ? auth.room.guestUsername : auth.room.hostUsername;
@@ -571,8 +740,6 @@ const registerSignalingHandler = (io) => {
           senderId: socket.user.id,
           receiverId: receiverId || null,
         };
-
-        await emitTransferLogUpdated(io, batchDoc._id);
 
         if (!auth.targetSocketId) {
           emitSignalError('new-batch-offer', 'Peer is currently offline in this room', ack, 404);
@@ -614,12 +781,11 @@ const registerSignalingHandler = (io) => {
         return;
       }
 
-      const eventPayload = {
+      emitToPeerSocket(auth.targetSocketId, 'offer', {
         sessionId,
         sdp: resolvedSdp,
         from: { id: socket.user.id, username: socket.user.username },
-      };
-      emitToPeerSocket(auth.targetSocketId, 'offer', eventPayload);
+      });
     };
 
     const handleAnswer = async (payload) => {
@@ -638,12 +804,11 @@ const registerSignalingHandler = (io) => {
         return;
       }
 
-      const eventPayload = {
+      emitToPeerSocket(auth.targetSocketId, 'answer', {
         sessionId,
         sdp: resolvedSdp,
         from: { id: socket.user.id, username: socket.user.username },
-      };
-      emitToPeerSocket(auth.targetSocketId, 'answer', eventPayload);
+      });
     };
 
     const handleIceCandidate = async (payload) => {
@@ -671,7 +836,6 @@ const registerSignalingHandler = (io) => {
       const auth = await resolveBoundParticipant('renegotiate-request', sessionId);
       if (!auth || !auth.room.hostSocketId) return;
 
-      // Always instruct the host (offerer) to create a fresh offer so there is zero glare
       io.to(auth.room.hostSocketId).emit('renegotiate-request', {
         sessionId,
         iceRestart: Boolean(iceRestart),
@@ -699,7 +863,12 @@ const registerSignalingHandler = (io) => {
         }
 
         if (transfer.sender.toString() === socket.user.id) {
-          emitSignalError('transfer-acknowledged', 'Batch sender cannot acknowledge receipt of their own transfer', ack, 403);
+          emitSignalError(
+            'transfer-acknowledged',
+            'Batch sender cannot acknowledge receipt of their own transfer',
+            ack,
+            403
+          );
           return;
         }
 
@@ -722,7 +891,15 @@ const registerSignalingHandler = (io) => {
           .populate('sender', 'username')
           .populate('receiver', 'username');
 
-        await emitTransferLogUpdated(io, updated._id);
+        await recordRoomBatchOutcome(io, {
+          roomId: sessionId,
+          batchId: updated.batchId,
+          senderId: updated.sender._id,
+          receiverId: socket.user.id,
+          fileCount: updated.files?.length || 0,
+          totalBytes: updated.totalSize || 0,
+          status: nextStatus,
+        });
 
         emitToPeerSocket(auth.targetSocketId, 'transfer-acknowledged', {
           sessionId,
@@ -750,6 +927,9 @@ const registerSignalingHandler = (io) => {
 
     socket.on('reject-transfer', handleReject);
     socket.on('transfer-reject', handleReject);
+
+    socket.on('pause-transfer', handlePause);
+    socket.on('resume-transfer', handleResume);
 
     socket.on('cancel-transfer', handleCancel);
     socket.on('new-batch-offer', handleNewBatchOffer);
@@ -784,7 +964,15 @@ const registerSignalingHandler = (io) => {
         ) {
           transfer.status = 'FAILED';
           await transfer.save();
-          await emitTransferLogUpdated(io, transfer._id);
+          await recordRoomBatchOutcome(io, {
+            roomId: sessionId,
+            batchId: transfer.batchId,
+            senderId: transfer.sender,
+            receiverId: transfer.receiver,
+            fileCount: transfer.files?.length || 0,
+            totalBytes: transfer.totalSize || 0,
+            status: 'FAILED',
+          });
         }
 
         const safeReason =
@@ -822,11 +1010,21 @@ const registerSignalingHandler = (io) => {
         socket.data.role = null;
 
         const transfer = await findTargetBatch(sessionId, batchId || auth.room.activeBatch?.batchId);
-        if (transfer && transfer.status === 'IN_PROGRESS') {
+        if (transfer && (transfer.status === 'IN_PROGRESS' || transfer.status === 'PAUSED')) {
           transfer.status = 'CANCELLED';
           await transfer.save();
-          await emitTransferLogUpdated(io, transfer._id);
+          await recordRoomBatchOutcome(io, {
+            roomId: sessionId,
+            batchId: transfer.batchId,
+            senderId: transfer.sender,
+            receiverId: transfer.receiver,
+            fileCount: transfer.files?.length || 0,
+            totalBytes: transfer.totalSize || 0,
+            status: 'CANCELLED',
+          });
         }
+
+        await markRoomClosed(io, sessionId);
 
         emitToPeerSocket(auth.targetSocketId, 'room-closed', {
           sessionId,
@@ -841,6 +1039,11 @@ const registerSignalingHandler = (io) => {
     });
 
     socket.on('disconnect', async () => {
+      const { becameOffline } = removeUserSocket(socket.user.id, socket.id);
+      if (becameOffline) {
+        broadcastPresenceToFriends(io, socket.user.id, socket.user.username, false);
+      }
+
       const { sessionId } = socket.data || {};
       if (!sessionId || !isValidUuid(sessionId)) return;
 
@@ -862,10 +1065,18 @@ const registerSignalingHandler = (io) => {
 
       try {
         const transfer = await findTargetBatch(sessionId, room?.activeBatch?.batchId);
-        if (transfer && transfer.status === 'IN_PROGRESS') {
+        if (transfer && (transfer.status === 'IN_PROGRESS' || transfer.status === 'PAUSED')) {
           transfer.status = 'FAILED';
           await transfer.save();
-          await emitTransferLogUpdated(io, transfer._id);
+          await recordRoomBatchOutcome(io, {
+            roomId: sessionId,
+            batchId: transfer.batchId,
+            senderId: transfer.sender,
+            receiverId: transfer.receiver,
+            fileCount: transfer.files?.length || 0,
+            totalBytes: transfer.totalSize || 0,
+            status: 'FAILED',
+          });
 
           emitToPeerSocket(targetSocketId, 'transfer-failed', {
             sessionId,

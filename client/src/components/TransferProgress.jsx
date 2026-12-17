@@ -2,6 +2,8 @@ import {
   AlertTriangle,
   CheckCircle2,
   Lock,
+  Pause,
+  Play,
   ShieldCheck,
   Terminal,
   XCircle,
@@ -24,10 +26,13 @@ const TransferProgress = ({
   progress,
   connectionState,
   status,
+  pausedBy,
   verificationResults,
   acknowledged,
   onAcknowledge,
   ackBusy,
+  onPause,
+  onResume,
   onCancel,
   watchdogAlert,
   logs = [],
@@ -53,12 +58,17 @@ const TransferProgress = ({
     percentNumber >= 100 ? '100%' : `${percentNumber.toFixed(1)}%`;
 
   const isCompleted = status === 'COMPLETED';
+  const isPaused = status === 'PAUSED';
   const isErrorLike =
     status === 'FAILED' || status === 'REJECTED' || status === 'CANCELLED';
+
+  const canPause = Boolean(onPause) && stage === 'streaming' && status === 'IN_PROGRESS';
+  const canResume = Boolean(onResume) && status === 'PAUSED';
 
   const canCancel =
     Boolean(onCancel) &&
     (status === 'PENDING_ACCEPT' ||
+      status === 'PAUSED' ||
       stage === 'waiting_peer' ||
       stage === 'awaiting_approval' ||
       stage === 'connecting_tunnel' ||
@@ -95,18 +105,51 @@ const TransferProgress = ({
           </h3>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+          {canPause && (
+            <button type="button" className="btn-secondary" onClick={onPause}>
+              <Pause size={15} />
+              <span>Pause</span>
+            </button>
+          )}
+          {canResume && (
+            <button type="button" className="btn-primary" onClick={onResume}>
+              <Play size={15} />
+              <span>Resume</span>
+            </button>
+          )}
           {canCancel && (
             <button type="button" className="btn-danger" onClick={onCancel}>
               <XCircle size={15} />
               <span>Cancel Transfer</span>
             </button>
           )}
-          <div className="mono" style={{ fontSize: '1.35rem', fontWeight: 700, color: '#FFFFFF' }}>
+          <div className="mono" style={{ fontSize: '1.35rem', fontWeight: 700, color: '#FFFFFF', marginLeft: '0.25rem' }}>
             {percentDisplay}
           </div>
         </div>
       </div>
+
+      {isPaused && (
+        <div className="alert-info" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
+          <span>
+            {pausedBy?.isSelf
+              ? 'Paused by you — stream and saved progress remain intact.'
+              : `Paused by @${pausedBy?.username || 'peer'} — waiting to resume.`}
+          </span>
+          {onResume && (
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={onResume}
+              style={{ padding: '0.35rem 0.75rem', fontSize: '0.78rem' }}
+            >
+              <Play size={13} />
+              <span>Resume</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* 5-Stage Progress Stepper */}
       <div className="stepper-grid" aria-label="Transfer stages">
@@ -145,7 +188,7 @@ const TransferProgress = ({
         <div className="metric-box">
           <div className="metric-label">Transfer Speed</div>
           <div className="metric-value">
-            {(progress?.speedMBps || 0).toFixed(2)} MB/s
+            {isPaused ? 'PAUSED' : `${(progress?.speedMBps || 0).toFixed(2)} MB/s`}
           </div>
         </div>
 
@@ -166,7 +209,7 @@ const TransferProgress = ({
         <div className="metric-box">
           <div className="metric-label">Elapsed / ETA</div>
           <div className="metric-value">
-            {formatDuration(progress?.elapsedSeconds)} / {formatDuration(progress?.etaSeconds)}
+            {formatDuration(progress?.elapsedSeconds)} / {isPaused ? '--:--' : formatDuration(progress?.etaSeconds)}
           </div>
         </div>
       </div>

@@ -1,9 +1,13 @@
-import { Sha256Hasher, decryptChunk, encryptChunk } from './crypto.js';
+import { TransferWorkerClient } from './workerClient.js';
 
-// 64 KB plaintext per packet stays well under SCTP maxMessageSize across all browsers
-export const CHUNK_SIZE = 64 * 1024;
-export const BUFFER_LOW_WATER_MARK = 1 * 1024 * 1024; // 1 MB resume threshold
-export const BUFFER_HIGH_WATER_MARK = 4 * 1024 * 1024; // 4 MB hard high-water cap
+// Dynamic SCTP-safe chunk sizing clamped between 64 KB and 128 KB
+export const MIN_CHUNK_SIZE = 64 * 1024;
+export const MAX_CHUNK_SIZE = 128 * 1024;
+export const CHUNK_SIZE = MAX_CHUNK_SIZE;
+export const BUFFER_LOW_WATER_MARK = 2 * 1024 * 1024; // 2 MB resume threshold
+export const BUFFER_HIGH_WATER_MARK = 8 * 1024 * 1024; // 8 MB high-water cap
+const PIPELINE_PREFETCH_LIMIT = 3;
+const UI_PROGRESS_THROTTLE_MS = 200;
 
 export const sanitizeFileName = (rawName) => {
   const cleaned = String(rawName || 'received_file')
@@ -38,15 +42,68 @@ export const formatDuration = (seconds) => {
 
 export const getEffectiveChunkSize = (peerConnection) => {
   const maxMsg = peerConnection?.sctp?.maxMessageSize;
-  if (Number.isFinite(maxMsg) && maxMsg > 4096) {
-    return Math.min(CHUNK_SIZE, maxMsg - 1024);
+  if (Number.isFinite(maxMsg) && maxMsg > MIN_CHUNK_SIZE + 1024) {
+    return Math.min(MAX_CHUNK_SIZE, Math.max(MIN_CHUNK_SIZE, Math.floor(maxMsg - 1024)));
   }
-  return CHUNK_SIZE;
+  return MIN_CHUNK_SIZE;
 };
 
 /**
- * Builds an exact diagnostic timeout message from the latest WebRTC handshake state.
+ * Synchronized Pause/Resume gate with accurate paused-time accounting so
+ * elapsed time and speed metrics freeze cleanly while paused.
  */
+export const createPauseController = () => {
+  let paused = false;
+  let pausedStartedAt = 0;
+  let accumulatedPausedMs = 0;
+  let waiters = [];
+
+  return {
+    isPaused: () => paused,
+    pause: () => {
+      if (paused) return;
+      paused = true;
+      pausedStartedAt = performance.now();
+    },
+    resume: () => {
+      if (!paused) return;
+      paused = false;
+      if (pausedStartedAt > 0) {
+        accumulatedPausedMs += performance.now() - pausedStartedAt;
+        pausedStartedAt = 0;
+      }
+      const pending = waiters;
+      waiters = [];
+      pending.forEach((fn) => fn());
+    },
+    getPausedMs: () => {
+      if (paused && pausedStartedAt > 0) {
+        return accumulatedPausedMs + (performance.now() - pausedStartedAt);
+      }
+      return accumulatedPausedMs;
+    },
+    waitIfPaused: (signal) => {
+      if (!paused || signal?.aborted) {
+        return Promise.resolve();
+      }
+      return new Promise((resolve) => {
+        const onAbort = () => {
+          waiters = waiters.filter((w) => w !== done);
+          resolve();
+        };
+        const done = () => {
+          if (signal) signal.removeEventListener('abort', onAbort);
+          resolve();
+        };
+        waiters.push(done);
+        if (signal) {
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+      });
+    },
+  };
+};
+
 export const formatHandshakeTimeoutError = (state) => {
   if (!state) {
     return 'Timed out waiting for peer tunnel to open (30s)';
@@ -71,10 +128,6 @@ export const formatHandshakeTimeoutError = (state) => {
   return 'Timed out waiting for peer tunnel to open (30s)';
 };
 
-/**
- * Waits for the live RTCDataChannel (resolved via getter so renegotiation swaps are tracked)
- * to enter 'open' state up to timeoutMs (default 30s), triggering iceRestart at 10s.
- */
 export const waitForChannelOpen = (channelOrGetter, timeoutMs = 30000, options = {}) => {
   const { signal, onRetryIceRestart, getHandshakeState } = options;
   const resolveChannel = () =>
@@ -157,7 +210,6 @@ export const waitForChannelOpen = (channelOrGetter, timeoutMs = 30000, options =
     };
 
     const onChannelClose = () => {
-      // Do not fail immediately if a renegotiation swaps in a new channel; let poll/timeout handle
       const current = resolveChannel();
       if (current && current !== boundChannel) {
         bindIfChanged();
@@ -207,10 +259,6 @@ export const waitForChannelOpen = (channelOrGetter, timeoutMs = 30000, options =
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/**
- * Hard high-water backpressure guard: waits until bufferedAmount + nextPacketBytes <= 4 MB,
- * combining bufferedamountlow events with a 25ms fallback poll in case a browser misses an event.
- */
 const waitForBufferDrain = async (dataChannel, nextPacketBytes = 0, signal) => {
   dataChannel.bufferedAmountLowThreshold = BUFFER_LOW_WATER_MARK;
 
@@ -241,19 +289,22 @@ const waitForBufferDrain = async (dataChannel, nextPacketBytes = 0, signal) => {
   }
 };
 
-const safeSendControl = (dataChannel, payloadObj, signal) => {
+export const safeSendControl = (dataChannel, payloadObj, signal) => {
   if (signal?.aborted || !dataChannel || dataChannel.readyState !== 'open') {
     return false;
   }
-  dataChannel.send(JSON.stringify(payloadObj));
-  return true;
+  try {
+    dataChannel.send(JSON.stringify(payloadObj));
+    return true;
+  } catch {
+    return false;
+  }
 };
 
-/**
- * Sends a single binary packet after ensuring buffer space, with one targeted 50ms drain
- * retry if the browser throws OperationError ("send queue is full").
- */
-const sendBinaryPacketSafe = async (dataChannel, packetBuffer, signal) => {
+const sendBinaryPacketSafe = async (dataChannel, packetBuffer, signal, pauseController) => {
+  if (pauseController) {
+    await pauseController.waitIfPaused(signal);
+  }
   await waitForBufferDrain(dataChannel, packetBuffer.byteLength, signal);
   if (signal?.aborted || dataChannel.readyState !== 'open') {
     return false;
@@ -282,8 +333,8 @@ const sendBinaryPacketSafe = async (dataChannel, packetBuffer, signal) => {
 };
 
 /**
- * Streams files strictly sequentially in 64 KB SCTP-safe packets framed as
- * [4-byte packetIndex][12-byte IV][ciphertext] with hard 4 MB / 1 MB backpressure.
+ * Worker-accelerated sequential file streaming with a bounded 3-packet lookahead queue,
+ * dynamic 64 KB–128 KB SCTP sizing, 8 MB / 2 MB backpressure, and synchronized Pause/Resume.
  */
 export const sendFilesOverChannel = async ({
   dataChannel: initialDataChannel,
@@ -293,6 +344,7 @@ export const sendFilesOverChannel = async ({
   batchId,
   fileEntries,
   aesKey,
+  pauseController,
   onChannelOpen,
   onRetryIceRestart,
   getHandshakeState,
@@ -324,6 +376,7 @@ export const sendFilesOverChannel = async ({
     0
   );
 
+  const workerClient = new TransferWorkerClient();
   let bytesSent = 0;
   let chunksSent = 0;
   let lastUiEmitAt = 0;
@@ -332,10 +385,11 @@ export const sendFilesOverChannel = async ({
   const emitProgress = (fileName, fileIndex, force = false) => {
     if (!onProgress) return;
     const now = performance.now();
-    if (!force && now - lastUiEmitAt < 150) return;
+    if (!force && now - lastUiEmitAt < UI_PROGRESS_THROTTLE_MS) return;
     lastUiEmitAt = now;
 
-    const elapsedSeconds = Math.max(0.001, (now - startTime) / 1000);
+    const pausedMs = pauseController ? pauseController.getPausedMs() : 0;
+    const elapsedSeconds = Math.max(0.001, (now - startTime - pausedMs) / 1000);
     const speedMBps = bytesSent / (1024 * 1024) / elapsedSeconds;
     const bytesPerSec = bytesSent / elapsedSeconds;
     const etaSeconds =
@@ -357,118 +411,154 @@ export const sendFilesOverChannel = async ({
     });
   };
 
-  for (let fileIndex = 0; fileIndex < fileEntries.length; fileIndex += 1) {
-    const { file, sha256Hash } = fileEntries[fileIndex];
-    const safeName = sanitizeFileName(file.name);
-    const fileTotalChunks = Math.max(1, Math.ceil(file.size / effectiveChunkSize));
+  try {
+    await workerClient.initSender(aesKey);
 
-    if (signal?.aborted || dataChannel.readyState !== 'open') {
-      if (dataChannel.readyState === 'open') {
-        try {
-          dataChannel.send(JSON.stringify({ type: 'TRANSFER_ABORT', batchId, reason: 'Cancelled by peer' }));
-        } catch {
-          // Ignore send error on closing channel
-        }
+    for (let fileIndex = 0; fileIndex < fileEntries.length; fileIndex += 1) {
+      if (pauseController) {
+        await pauseController.waitIfPaused(signal);
       }
-      return { aborted: true };
+
+      const { file, sha256Hash } = fileEntries[fileIndex];
+      const safeName = sanitizeFileName(file.name);
+      const fileTotalChunks = Math.max(1, Math.ceil(file.size / effectiveChunkSize));
+
+      if (signal?.aborted || dataChannel.readyState !== 'open') {
+        if (dataChannel.readyState === 'open') {
+          safeSendControl(dataChannel, { type: 'TRANSFER_ABORT', batchId, reason: 'Cancelled by peer' });
+        }
+        return { aborted: true };
+      }
+
+      const startSent = safeSendControl(
+        dataChannel,
+        {
+          type: 'FILE_START',
+          batchId,
+          fileIndex,
+          fileName: safeName,
+          fileSize: file.size,
+          mimeType: file.type || 'application/octet-stream',
+          sha256Hash: String(sha256Hash || '').toLowerCase(),
+          totalChunks: fileTotalChunks,
+          chunkSize: effectiveChunkSize,
+        },
+        signal
+      );
+      if (!startSent) return { aborted: true };
+
+      let nextOffset = 0;
+      let nextPacketIndex = 0;
+      const inFlightQueue = [];
+
+      const fillPrefetchQueue = () => {
+        while (
+          !signal?.aborted &&
+          !(pauseController && pauseController.isPaused()) &&
+          nextOffset < file.size &&
+          inFlightQueue.length < PIPELINE_PREFETCH_LIMIT
+        ) {
+          const length = Math.min(effectiveChunkSize, file.size - nextOffset);
+          const packetPromise = workerClient.encryptSlice({
+            file,
+            offset: nextOffset,
+            length,
+            packetIndex: nextPacketIndex,
+          });
+          inFlightQueue.push({
+            packetIndex: nextPacketIndex,
+            promise: packetPromise,
+          });
+          nextOffset += length;
+          nextPacketIndex += 1;
+        }
+      };
+
+      fillPrefetchQueue();
+
+      while (inFlightQueue.length > 0 || nextOffset < file.size) {
+        if (pauseController) {
+          await pauseController.waitIfPaused(signal);
+        }
+        if (signal?.aborted || dataChannel.readyState !== 'open') {
+          break;
+        }
+
+        fillPrefetchQueue();
+        if (inFlightQueue.length === 0) {
+          continue;
+        }
+
+        const head = inFlightQueue.shift();
+        const { plainByteLength, encryptedBuffer } = await head.promise;
+
+        // Immediately schedule the next slice while we wait for socket buffer space
+        fillPrefetchQueue();
+
+        if (signal?.aborted || dataChannel.readyState !== 'open') {
+          break;
+        }
+
+        const sentOk = await sendBinaryPacketSafe(
+          dataChannel,
+          encryptedBuffer,
+          signal,
+          pauseController
+        );
+        if (!sentOk) {
+          break;
+        }
+
+        bytesSent += plainByteLength;
+        chunksSent += 1;
+        emitProgress(safeName, fileIndex, nextOffset >= file.size && inFlightQueue.length === 0);
+      }
+
+      if (signal?.aborted || dataChannel.readyState !== 'open') {
+        if (signal?.aborted && dataChannel.readyState === 'open') {
+          safeSendControl(dataChannel, { type: 'TRANSFER_ABORT', batchId, reason: 'Cancelled by peer' });
+        }
+        return { aborted: true };
+      }
+
+      const endSent = safeSendControl(
+        dataChannel,
+        {
+          type: 'FILE_END',
+          batchId,
+          fileIndex,
+          fileName: safeName,
+          sha256Hash: String(sha256Hash || '').toLowerCase(),
+        },
+        signal
+      );
+      if (!endSent) return { aborted: true };
     }
 
-    const startSent = safeSendControl(
+    bytesSent = totalBytes;
+    chunksSent = totalChunks;
+    emitProgress(
+      sanitizeFileName(fileEntries[fileEntries.length - 1]?.file?.name),
+      fileEntries.length - 1,
+      true
+    );
+
+    safeSendControl(
       dataChannel,
       {
-        type: 'FILE_START',
+        type: 'BATCH_COMPLETE',
         batchId,
-        fileIndex,
-        fileName: safeName,
-        fileSize: file.size,
-        mimeType: file.type || 'application/octet-stream',
-        sha256Hash: String(sha256Hash || '').toLowerCase(),
-        totalChunks: fileTotalChunks,
-        chunkSize: effectiveChunkSize,
+        totalFiles: fileEntries.length,
       },
       signal
     );
-    if (!startSent) return { aborted: true };
 
-    let offset = 0;
-    let packetIndex = 0;
-
-    while (offset < file.size) {
-      if (signal?.aborted || dataChannel.readyState !== 'open') {
-        break;
-      }
-
-      const slice = file.slice(offset, offset + effectiveChunkSize);
-      const plainBuffer = await slice.arrayBuffer();
-      if (signal?.aborted || dataChannel.readyState !== 'open') {
-        break;
-      }
-
-      const encryptedFrame = await encryptChunk(aesKey, plainBuffer, packetIndex);
-      const sentOk = await sendBinaryPacketSafe(dataChannel, encryptedFrame, signal);
-      if (!sentOk) {
-        break;
-      }
-
-      offset += plainBuffer.byteLength;
-      bytesSent += plainBuffer.byteLength;
-      chunksSent += 1;
-      packetIndex += 1;
-
-      emitProgress(safeName, fileIndex, offset >= file.size);
-    }
-
-    if (signal?.aborted || dataChannel.readyState !== 'open') {
-      if (signal?.aborted && dataChannel.readyState === 'open') {
-        try {
-          dataChannel.send(JSON.stringify({ type: 'TRANSFER_ABORT', batchId, reason: 'Cancelled by peer' }));
-        } catch {
-          // Ignore send error on closing channel
-        }
-      }
-      return { aborted: true };
-    }
-
-    const endSent = safeSendControl(
-      dataChannel,
-      {
-        type: 'FILE_END',
-        batchId,
-        fileIndex,
-        fileName: safeName,
-        sha256Hash: String(sha256Hash || '').toLowerCase(),
-      },
-      signal
-    );
-    if (!endSent) return { aborted: true };
+    return { aborted: false };
+  } finally {
+    workerClient.terminate();
   }
-
-  // Ensure final 100% progress snapshot is emitted before BATCH_COMPLETE
-  bytesSent = totalBytes;
-  chunksSent = totalChunks;
-  emitProgress(
-    sanitizeFileName(fileEntries[fileEntries.length - 1]?.file?.name),
-    fileEntries.length - 1,
-    true
-  );
-
-  safeSendControl(
-    dataChannel,
-    {
-      type: 'BATCH_COMPLETE',
-      batchId,
-      totalFiles: fileEntries.length,
-    },
-    signal
-  );
-
-  return { aborted: false };
 };
 
-/**
- * Prompts for native disk handles inside a user gesture when File System Access API
- * is available. Falls back gracefully to Blob streaming when unsupported.
- */
 export const prepareDiskWriters = async (files) => {
   const writers = new Map();
 
@@ -513,8 +603,8 @@ const triggerBlobDownload = (chunks, fileName, mimeType) => {
 };
 
 /**
- * Attaches a sequential decrypt-verify-hash-write pipeline to an incoming RTCDataChannel.
- * Enforces strict packetIndex ordering and isolates JSON control frames from file bytes.
+ * Worker-offloaded decrypt + verify + disk stream receiver pipeline.
+ * Keeps FileSystemWritableFileStream open and intact across Pause/Resume transitions.
  */
 export const attachReceiverStream = ({
   dataChannel,
@@ -523,6 +613,9 @@ export const attachReceiverStream = ({
   batchId,
   expectedFiles,
   preopenedWriters,
+  pauseController,
+  onRemotePause,
+  onRemoteResume,
   onProgress,
   onComplete,
   onCancel,
@@ -542,21 +635,21 @@ export const attachReceiverStream = ({
   let activeFile = null;
   let activeWriter = null;
   let activeFallbackChunks = null;
-  let activeHasher = null;
-  let expectedPacketIndex = 0;
   let lastStorageMode = 'blob-fallback';
   let aborted = false;
   const verificationResults = [];
 
-  let processingQueue = Promise.resolve();
+  const workerClient = new TransferWorkerClient();
+  let processingQueue = workerClient.initReceiver(aesKey);
 
   const emitProgress = (fileName, fileIndex, storageMode, force = false) => {
     if (!onProgress) return;
     const now = performance.now();
-    if (!force && now - lastUiEmitAt < 150) return;
+    if (!force && now - lastUiEmitAt < UI_PROGRESS_THROTTLE_MS) return;
     lastUiEmitAt = now;
 
-    const elapsedSeconds = Math.max(0.001, (now - startTime) / 1000);
+    const pausedMs = pauseController ? pauseController.getPausedMs() : 0;
+    const elapsedSeconds = Math.max(0.001, (now - startTime - pausedMs) / 1000);
     const speedMBps = bytesReceived / (1024 * 1024) / elapsedSeconds;
     const bytesPerSec = bytesReceived / elapsedSeconds;
     const etaSeconds =
@@ -594,8 +687,7 @@ export const attachReceiverStream = ({
     }
     activeFallbackChunks = null;
     activeFile = null;
-    activeHasher = null;
-    expectedPacketIndex = 0;
+    workerClient.terminate();
   };
 
   const toArrayBuffer = async (rawData) => {
@@ -615,13 +707,25 @@ export const attachReceiverStream = ({
     if (typeof data === 'string') {
       const control = JSON.parse(data);
 
+      if (control.type === 'TRANSFER_PAUSE') {
+        pauseController?.pause();
+        onRemotePause?.(control);
+        return;
+      }
+
+      if (control.type === 'TRANSFER_RESUME') {
+        pauseController?.resume();
+        onRemoteResume?.(control);
+        return;
+      }
+
       if (control.type === 'FILE_START') {
         activeFile = {
           ...control,
           fileName: sanitizeFileName(control.fileName),
         };
-        activeHasher = new Sha256Hasher();
-        expectedPacketIndex = 0;
+
+        await workerClient.startReceiverFile(activeFile.sha256Hash);
 
         if (Number.isFinite(control.chunkSize) && control.chunkSize > 0) {
           totalChunks = expectedFiles.reduce(
@@ -644,20 +748,23 @@ export const attachReceiverStream = ({
       }
 
       if (control.type === 'FILE_END') {
-        if (!activeFile || !activeHasher) return;
+        if (!activeFile) return;
+
+        const expectedHash = String(control.sha256Hash || activeFile.sha256Hash || '').toLowerCase();
+        const {
+          computedHash,
+          verified,
+          packetCount,
+        } = await workerClient.finalizeReceiverFile(expectedHash);
 
         if (
           Number.isFinite(activeFile.totalChunks) &&
-          expectedPacketIndex !== activeFile.totalChunks
+          packetCount !== activeFile.totalChunks
         ) {
           throw new Error(
-            `Incomplete file stream: expected ${activeFile.totalChunks} packets, received ${expectedPacketIndex}`
+            `Incomplete file stream: expected ${activeFile.totalChunks} packets, received ${packetCount}`
           );
         }
-
-        const computedHash = activeHasher.digestHex().toLowerCase();
-        const expectedHash = String(control.sha256Hash || activeFile.sha256Hash || '').toLowerCase();
-        const verified = computedHash === expectedHash;
 
         if (activeWriter) {
           await activeWriter.close();
@@ -684,8 +791,6 @@ export const attachReceiverStream = ({
         activeFile = null;
         activeWriter = null;
         activeFallbackChunks = null;
-        activeHasher = null;
-        expectedPacketIndex = 0;
         return;
       }
 
@@ -698,6 +803,8 @@ export const attachReceiverStream = ({
           lastStorageMode,
           true
         );
+
+        workerClient.terminate();
 
         const allVerified =
           verificationResults.length === expectedFiles.length &&
@@ -725,31 +832,21 @@ export const attachReceiverStream = ({
       return;
     }
 
-    if (!activeFile || !activeHasher) {
+    if (!activeFile) {
       return;
     }
 
     const packetBuffer = await toArrayBuffer(data);
-    const { packetIndex, plainBuffer } = await decryptChunk(aesKey, packetBuffer);
+    const { plainBuffer } = await workerClient.decryptPacket(packetBuffer);
     if (aborted) return;
 
-    if (packetIndex !== expectedPacketIndex) {
-      throw new Error(
-        `Packet ordering error: expected packet ${expectedPacketIndex}, received ${packetIndex}`
-      );
-    }
-    expectedPacketIndex += 1;
-
-    const plainBytes = new Uint8Array(plainBuffer);
-    activeHasher.update(plainBytes);
-
     if (activeWriter) {
-      await activeWriter.write(plainBytes);
+      await activeWriter.write(plainBuffer);
     } else if (activeFallbackChunks) {
-      activeFallbackChunks.push(plainBytes);
+      activeFallbackChunks.push(new Uint8Array(plainBuffer));
     }
 
-    bytesReceived += plainBytes.byteLength;
+    bytesReceived += plainBuffer.byteLength;
     chunksReceived += 1;
 
     emitProgress(

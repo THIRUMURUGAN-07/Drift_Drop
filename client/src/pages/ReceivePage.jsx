@@ -16,11 +16,14 @@ const ReceivePage = () => {
     sessionId: activeSessionId,
     roomRole,
     batchDirection,
+    connectionMode,
+    safetyCode,
     peerUsername,
     peerStatus,
     transfer,
     stage,
     status,
+    pausedBy,
     connectionState,
     hashingState,
     progress,
@@ -38,6 +41,8 @@ const ReceivePage = () => {
     joinRoomAsReceiver,
     acceptIncomingTransfer,
     declineIncomingTransfer,
+    pauseActiveTransfer,
+    resumeActiveTransfer,
     cancelActiveTransfer,
     acknowledgeReceipt,
     sendNewBatchInRoom,
@@ -91,14 +96,16 @@ const ReceivePage = () => {
   };
 
   const isStreamingBusy =
-    Boolean(hashingState) || stage === 'connecting_tunnel' || stage === 'streaming';
+    Boolean(hashingState) ||
+    stage === 'connecting_tunnel' ||
+    stage === 'streaming' ||
+    stage === 'awaiting_approval';
 
   const canSendBack =
     activeSessionId === sessionId &&
     (Boolean(peerUsername) || connectionState === 'connected' || transfer?.isLocked) &&
     !incomingBatchPending &&
-    !isStreamingBusy &&
-    stage !== 'declined';
+    !isStreamingBusy;
 
   if (loadingSession) {
     return (
@@ -115,6 +122,8 @@ const ReceivePage = () => {
       <RoomHeaderCard
         sessionId={sessionId}
         roomRole={roomRole || 'receiver'}
+        connectionMode={connectionMode}
+        safetyCode={safetyCode}
         peerUsername={peerUsername}
         peerStatus={peerStatus}
         onLeaveOrClose={handleLeaveRoom}
@@ -135,17 +144,21 @@ const ReceivePage = () => {
       {!incomingBatchPending &&
         activeSessionId === sessionId &&
         stage !== 'declined' &&
-        stage !== 'idle' && (
+        stage !== 'idle' &&
+        stage !== 'ready' && (
           <TransferProgress
             direction={batchDirection || 'incoming'}
             stage={stage}
             progress={progress}
             connectionState={connectionState}
             status={status}
+            pausedBy={pausedBy}
             verificationResults={verificationResults}
             acknowledged={acknowledged}
             onAcknowledge={acknowledgeReceipt}
             ackBusy={ackBusy}
+            onPause={pauseActiveTransfer}
+            onResume={resumeActiveTransfer}
             onCancel={cancelActiveTransfer}
             watchdogAlert={watchdogAlert}
             logs={logs}

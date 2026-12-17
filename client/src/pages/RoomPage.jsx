@@ -16,6 +16,9 @@ const RoomPage = () => {
     sessionId,
     roomRole,
     batchDirection,
+    connectionMode,
+    roomCode,
+    safetyCode,
     peerUsername,
     shareUrl,
     showQrModal,
@@ -24,6 +27,7 @@ const RoomPage = () => {
     peerStatus,
     stage,
     status,
+    pausedBy,
     connectionState,
     hashingState,
     progress,
@@ -39,6 +43,8 @@ const RoomPage = () => {
     logs,
     acceptIncomingTransfer,
     declineIncomingTransfer,
+    pauseActiveTransfer,
+    resumeActiveTransfer,
     cancelActiveTransfer,
     acknowledgeReceipt,
     sendNewBatchInRoom,
@@ -77,14 +83,16 @@ const RoomPage = () => {
   };
 
   const isStreamingBusy =
-    Boolean(hashingState) || stage === 'connecting_tunnel' || stage === 'streaming';
+    Boolean(hashingState) ||
+    stage === 'connecting_tunnel' ||
+    stage === 'streaming' ||
+    stage === 'awaiting_approval';
 
   const canSendBatch =
     Boolean(sessionId) &&
     (Boolean(peerUsername) || connectionState === 'connected' || transfer?.isLocked) &&
     !incomingBatchPending &&
-    !isStreamingBusy &&
-    stage !== 'declined';
+    !isStreamingBusy;
 
   if (!sessionId) return null;
 
@@ -93,6 +101,9 @@ const RoomPage = () => {
       <RoomHeaderCard
         sessionId={sessionId}
         roomRole={roomRole || 'sender'}
+        connectionMode={connectionMode}
+        roomCode={roomCode}
+        safetyCode={safetyCode}
         peerUsername={peerUsername}
         peerStatus={peerStatus}
         shareUrl={shareUrl}
@@ -112,17 +123,20 @@ const RoomPage = () => {
         />
       )}
 
-      {!incomingBatchPending && stage !== 'idle' && (
+      {!incomingBatchPending && stage !== 'idle' && stage !== 'ready' && (
         <TransferProgress
           direction={batchDirection || 'outgoing'}
           stage={stage}
           progress={progress}
           connectionState={connectionState}
           status={status}
+          pausedBy={pausedBy}
           verificationResults={verificationResults}
           acknowledged={acknowledged}
           onAcknowledge={acknowledgeReceipt}
           ackBusy={ackBusy}
+          onPause={pauseActiveTransfer}
+          onResume={resumeActiveTransfer}
           onCancel={cancelActiveTransfer}
           watchdogAlert={watchdogAlert}
           logs={logs}
@@ -183,6 +197,7 @@ const RoomPage = () => {
       {showQrModal && (
         <QrShareModal
           shareUrl={shareUrl}
+          roomCode={roomCode}
           sessionId={sessionId}
           peerStatus={peerStatus}
           onClose={() => setShowQrModal(false)}

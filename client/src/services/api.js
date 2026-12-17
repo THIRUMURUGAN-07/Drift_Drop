@@ -23,7 +23,10 @@ api.interceptors.response.use(
   (error) => {
     const reqUrl = error.config?.url || '';
     const isAuthCredentialSubmit =
-      reqUrl.includes('/auth/login') || reqUrl.includes('/auth/register');
+      reqUrl.includes('/auth/login') ||
+      reqUrl.includes('/auth/register') ||
+      reqUrl.includes('/auth/verify-email') ||
+      reqUrl.includes('/auth/resend-verification');
 
     if (error.response?.status === 401 && !isAuthCredentialSubmit) {
       localStorage.removeItem('drift_drop_token');

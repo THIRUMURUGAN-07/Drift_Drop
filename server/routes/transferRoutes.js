@@ -2,7 +2,7 @@ import express from 'express';
 import {
   createRoomBatch,
   createTransferSession,
-  getMyTransfers,
+  getRoomLogs,
   getTransferBySessionId,
   updateBatchStatus,
   updateTransferStatus,
@@ -23,7 +23,7 @@ router.use(protect);
 
 router.post('/', createTransferValidator, validateRequest, createTransferSession);
 router.post('/:sessionId/batch', createBatchValidator, validateRequest, createRoomBatch);
-router.get('/', getMyTransfers);
+router.get('/', getRoomLogs);
 router.get('/:sessionId', sessionIdParamValidator, validateRequest, getTransferBySessionId);
 router.patch(
   '/:sessionId/status',

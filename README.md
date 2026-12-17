@@ -9,10 +9,12 @@ A production-ready MERN + WebRTC web application for **end-to-end encrypted, pee
 - **Zero Server Payload Buffering:** Strict separation between Control Plane (MERN + Socket.IO) and Data Plane (WebRTC `RTCDataChannel`). File bytes never touch Node.js or MongoDB.
 - **Encrypted Auth Payloads (`RSA-OAEP`):** Login and registration credentials are encrypted in the browser against the server's ephemeral 2048-bit `RSA-OAEP` (`SHA-256`) public key (`/api/auth/public-key`) before transmission, hiding plaintext credentials in browser DevTools Network logs.
 - **Strict 3rd-Party Room Isolation & Anti-Tampering:** Each transfer session generates a 32-byte `roomAccessToken` stored as a `SHA-256` digest (`roomTokenHash`) and passed solely inside the `#key=...&token=...` URL fragment. Joining locks the room permanently (`isLocked: true`) to the two authenticated peers and binds every Socket.IO signaling event to both `socket.user.id` and `socket.id`.
-- **Indexed Sequential Chunking & Hard Backpressure Control:** Streams files via `File.slice()` in SCTP-safe `64 KB` (`65,536`-byte) chunks framed with `[4-byte Big-Endian packetIndex | 12-byte IV | ciphertext]`, `waitForChannelOpen` synchronization, `1 MB` `bufferedAmountLowThreshold`, and a hard `4 MB` high-water buffer loop (`bufferedamountlow` + 25ms fallback poll) so multi-GB transfers never overflow the WebRTC send queue.
-- **Per-Batch Room Isolation, Mid-Transfer Cancel & Unified Room View:** Separates locked 2-peer `Room` records from per-batch `TransferLog` records (`batchId`, `parentSessionId`), supports peer-targeted multi-batch / bidirectional transfers (`POST /api/transfers/:sessionId/batch`), auto-ACKs verified multi-file batches cleanly, and gives both sender (`/room/:sessionId`) and receiver (`/receive/:sessionId`) a unified **Inside Room** view with `Back to Workspace` and `Close / Leave Room`.
+- **Web Worker Accelerated Pipelined Streaming:** Offloads file chunking, incremental `SHA-256` integrity hashing, and `AES-256-GCM` encryption/decryption into a dedicated Web Worker (`transferWorker.js`) using zero-copy transferable `ArrayBuffer`s. Dynamically selects SCTP-safe packet sizes between `64 KB` and `128 KB` with a bounded 3-packet lookahead pipeline, `8 MB / 2 MB` backpressure, and `200 ms` throttled UI updates.
+- **Pause, Resume & Mid-Transfer Cancel:** Both sender and receiver can pause and resume active streams (`PAUSED` state synced via Socket.IO + DataChannel control frames), keeping `FileSystemWritableFileStream` and incremental hashers intact while freezing speed/ETA clocks and suspending the stall watchdog.
+- **Short Room Codes & Online Friends Direct Share (`ECDH`):** Alongside QR links (`#key=...&token=...`), supports 8-character `XXXX-XXXX` expiring Room Codes (`POST /api/rooms/join-by-code`) and privacy-preserving Online Friends one-click invites (`FRIEND_DIRECT`), deriving the session `AES-GCM` key locally via ephemeral `ECDH` (`P-256`) with a matching 4-digit visual verification code.
+- **Room-Based Audit Logs & Email OTP Verification:** Stores one `RoomLog` summary per paired room (`totalBatches`, `totalFiles`, `totalBytes`, expandable batch history), and gates registration/login behind Nodemailer 6-digit email OTP verification (`isEmailVerified`).
 - **Minimalist Monochrome Black & White UI:** Pure `#000000` canvas, `#0A0A0A` / `#111111` matte carbon cards (`1px solid #262626`), `#FFFFFF` primary controls, custom monochrome geometric SVG brand mark (`favicon.svg`), 5-stage progress stepper, Elapsed/ETA metrics, and live session telemetry.
-- **Direct-to-Disk Streaming & Integrity Verification:** Uses `window.showSaveFilePicker` / `window.showDirectoryPicker` (with Blob fallback) and incremental full-file `SHA-256` verification before logging final `COMPLETED` receipt acknowledgment in MongoDB.
+- **Direct-to-Disk Streaming & Integrity Verification:** Uses `window.showSaveFilePicker` / `window.showDirectoryPicker` (with Blob fallback) and worker-offloaded incremental full-file `SHA-256` verification before logging completion in MongoDB.
 
 ---
 
@@ -57,10 +59,10 @@ flowchart LR
 
 | Layer | Technologies |
 | :--- | :--- |
-| **Frontend** | React 18, Vite, React Router v7, Axios, Socket.IO Client, `qrcode.react`, `html5-qrcode`, `lucide-react` |
-| **Cryptography & Streaming** | Web Crypto API (`RSA-OAEP` auth payloads, `AES-256-GCM` chunks, `SHA-256`), Incremental FIPS 180-4 SHA-256, File System Access API (`showSaveFilePicker`) |
-| **P2P Transport** | WebRTC (`RTCPeerConnection`, bidirectional `RTCDataChannel`, dynamic STUN + `coturn` TURN configuration) |
-| **Backend (Control Plane)** | Node.js, Express.js (MVC), Socket.IO, Mongoose 9, HS256 JWT (`jsonwebtoken`), `bcryptjs`, `express-validator`, `helmet`, `express-rate-limit` |
+| **Frontend** | React 18, Vite, React Router v7, Axios, Socket.IO Client, Dedicated Web Worker, `qrcode.react`, `html5-qrcode`, `lucide-react` |
+| **Cryptography & Streaming** | Web Crypto API (`RSA-OAEP` auth payloads, `ECDH P-256`, `AES-256-GCM`, `SHA-256`), Incremental FIPS 180-4 SHA-256, File System Access API (`showSaveFilePicker`) |
+| **P2P Transport** | WebRTC (Persistent `RTCPeerConnection` + bidirectional `RTCDataChannel`, dynamic STUN + `coturn` TURN configuration) |
+| **Backend (Control Plane)** | Node.js, Express.js (MVC), Socket.IO, Mongoose 9, `nodemailer`, HS256 JWT (`jsonwebtoken`), `bcryptjs`, `express-validator`, `helmet`, `express-rate-limit` |
 | **Database** | MongoDB |
 
 ---
@@ -78,16 +80,25 @@ Drift_Drop/
 │   ├── config/
 │   │   └── db.js
 │   ├── utils/
-│   │   └── payloadCrypto.js
+│   │   ├── emailService.js
+│   │   ├── payloadCrypto.js
+│   │   ├── presenceStore.js
+│   │   ├── roomCode.js
+│   │   └── roomLogHelper.js
 │   ├── models/
+│   │   ├── Friendship.js
 │   │   ├── Room.js
+│   │   ├── RoomLog.js
 │   │   ├── User.js
 │   │   └── TransferLog.js
 │   ├── controllers/
 │   │   ├── authController.js
+│   │   ├── friendController.js
 │   │   └── transferController.js
 │   ├── routes/
 │   │   ├── authRoutes.js
+│   │   ├── friendRoutes.js
+│   │   ├── roomRoutes.js
 │   │   └── transferRoutes.js
 │   ├── middlewares/
 │   │   ├── authMiddleware.js
@@ -118,12 +129,16 @@ Drift_Drop/
         ├── services/
         │   ├── api.js
         │   └── socket.js
+        ├── workers/
+│       │   └── transferWorker.js
         ├── utils/
         │   ├── crypto.js
         │   ├── fileChunker.js
-        │   └── webrtc.js
+        │   ├── webrtc.js
+        │   └── workerClient.js
         ├── components/
         │   ├── Navbar.jsx
+        │   ├── FriendsPanel.jsx
         │   ├── RoomHeaderCard.jsx
         │   ├── FileDropzone.jsx
         │   ├── QrShareModal.jsx
@@ -149,6 +164,12 @@ MONGO_URI=mongodb://127.0.0.1:27017/drift_drop
 JWT_SECRET=replace_with_a_strong_random_secret_at_least_32_chars
 JWT_EXPIRES_IN=2h
 CLIENT_URL=http://localhost:5173
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_SECURE=false
+SMTP_USER=your_smtp_username
+SMTP_PASS=your_smtp_password
+EMAIL_FROM=Drift Drop <no-reply@driftdrop.local>
 ```
 
 ### `client/.env` (copy from `client/.env.example`)

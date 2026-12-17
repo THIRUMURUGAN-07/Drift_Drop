@@ -1,30 +1,41 @@
 import { useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { Check, Copy, Lock, Radio, X } from 'lucide-react';
+import { Check, Copy, KeyRound, Lock, Radio, X } from 'lucide-react';
 
-const QrShareModal = ({ shareUrl, sessionId, peerStatus, onClose }) => {
-  const [copied, setCopied] = useState(false);
+const QrShareModal = ({ shareUrl, roomCode, sessionId, peerStatus, onClose }) => {
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
 
-  if (!shareUrl) return null;
+  if (!shareUrl && !roomCode) return null;
 
-  const handleCopy = async () => {
+  const handleCopyUrl = async () => {
     try {
       await navigator.clipboard.writeText(shareUrl);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      setCopiedUrl(true);
+      setTimeout(() => setCopiedUrl(false), 2000);
     } catch {
-      setCopied(false);
+      setCopiedUrl(false);
+    }
+  };
+
+  const handleCopyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(roomCode);
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 2000);
+    } catch {
+      setCopiedCode(false);
     }
   };
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Encrypted Share Link">
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Encrypted Share Session">
       <div className="modal-card">
         <div className="section-header" style={{ marginBottom: '0.75rem' }}>
           <div>
             <h3 className="section-title">Share Encrypted P2P Session</h3>
             <p className="section-subtitle">
-              Scan on local Wi-Fi or share the protected link for direct device transfer
+              Scan QR, copy the protected link, or enter the short Room Code
             </p>
           </div>
           <button
@@ -49,40 +60,87 @@ const QrShareModal = ({ shareUrl, sessionId, peerStatus, onClose }) => {
           </span>
         </div>
 
-        <div style={{ display: 'flex', justifyContent: 'center' }}>
-          <div className="qr-frame">
-            <QRCodeSVG value={shareUrl} size={200} level="M" bgColor="#ffffff" fgColor="#000000" />
-          </div>
-        </div>
+        {roomCode && (
+          <div
+            className="card-elevated"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '0.75rem',
+              marginTop: '0.85rem',
+              flexWrap: 'wrap',
+            }}
+          >
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.72rem', color: '#A3A3A3' }} className="mono">
+                <KeyRound size={12} />
+                <span>SHORT ROOM CODE (EXPIRES 20 MIN)</span>
+              </div>
+              <div
+                className="mono"
+                style={{
+                  fontSize: '1.35rem',
+                  fontWeight: 700,
+                  letterSpacing: '0.14em',
+                  color: '#FFFFFF',
+                  marginTop: '0.2rem',
+                }}
+              >
+                {roomCode}
+              </div>
+            </div>
 
-        <div className="field-group" style={{ marginTop: '0.5rem' }}>
-          <label className="field-label" htmlFor="share-link-input">
-            Encrypted Share URL (Session {sessionId?.slice(0, 8)}…)
-          </label>
-          <div style={{ display: 'flex', gap: '0.5rem' }}>
-            <input
-              id="share-link-input"
-              type="text"
-              readOnly
-              value={shareUrl}
-              className="input input-mono"
-              onClick={(e) => e.target.select()}
-            />
             <button
               type="button"
               className="btn-primary"
-              onClick={handleCopy}
-              style={{ flexShrink: 0, padding: '0.62rem 1rem' }}
+              onClick={handleCopyCode}
+              style={{ padding: '0.5rem 0.9rem', fontSize: '0.8rem' }}
             >
-              {copied ? <Check size={16} /> : <Copy size={16} />}
-              <span>{copied ? 'Copied' : 'Copy'}</span>
+              {copiedCode ? <Check size={15} /> : <Copy size={15} />}
+              <span>{copiedCode ? 'Copied' : 'Copy Code'}</span>
             </button>
           </div>
-        </div>
+        )}
+
+        {shareUrl && (
+          <>
+            <div style={{ display: 'flex', justifyContent: 'center', marginTop: '0.85rem' }}>
+              <div className="qr-frame">
+                <QRCodeSVG value={shareUrl} size={190} level="M" bgColor="#ffffff" fgColor="#000000" />
+              </div>
+            </div>
+
+            <div className="field-group" style={{ marginTop: '0.5rem' }}>
+              <label className="field-label" htmlFor="share-link-input">
+                Encrypted Share URL (Session {sessionId?.slice(0, 8)}…)
+              </label>
+              <div style={{ display: 'flex', gap: '0.5rem' }}>
+                <input
+                  id="share-link-input"
+                  type="text"
+                  readOnly
+                  value={shareUrl}
+                  className="input input-mono"
+                  onClick={(e) => e.target.select()}
+                />
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={handleCopyUrl}
+                  style={{ flexShrink: 0, padding: '0.62rem 1rem' }}
+                >
+                  {copiedUrl ? <Check size={16} /> : <Copy size={16} />}
+                  <span>{copiedUrl ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+            </div>
+          </>
+        )}
 
         <p style={{ fontSize: '0.76rem', color: '#737373', marginTop: '0.9rem' }}>
           Keep this workspace open until your peer connects. Room locks permanently to the first
-          authenticated peer with this access link.
+          authenticated peer.
         </p>
       </div>
     </div>

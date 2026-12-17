@@ -70,7 +70,15 @@ const transferLogSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['PENDING_ACCEPT', 'IN_PROGRESS', 'COMPLETED', 'REJECTED', 'FAILED', 'CANCELLED'],
+      enum: [
+        'PENDING_ACCEPT',
+        'IN_PROGRESS',
+        'PAUSED',
+        'COMPLETED',
+        'REJECTED',
+        'FAILED',
+        'CANCELLED',
+      ],
       default: 'PENDING_ACCEPT',
     },
     acknowledgedAt: {

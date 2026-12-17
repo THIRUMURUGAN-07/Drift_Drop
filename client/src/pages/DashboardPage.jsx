@@ -1,9 +1,9 @@
 import { Suspense, lazy, useCallback, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  ArrowDownLeft,
   ArrowRight,
-  ArrowUpRight,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Lock,
   QrCode,
@@ -11,17 +11,25 @@ import {
   RefreshCw,
   ScanLine,
   Send,
+  Users,
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useTransfer } from '../context/TransferContext.jsx';
-import { formatBytes, sanitizeFileName } from '../utils/fileChunker.js';
+import { formatBytes } from '../utils/fileChunker.js';
 import FileDropzone from '../components/FileDropzone.jsx';
 import QrShareModal from '../components/QrShareModal.jsx';
 import TransferProgress from '../components/TransferProgress.jsx';
 import AcceptPrompt from '../components/AcceptPrompt.jsx';
+import FriendsPanel from '../components/FriendsPanel.jsx';
 
 const QrScanner = lazy(() => import('../components/QrScanner.jsx'));
+
+const MODE_LABELS = {
+  QR_LINK: 'QR / LINK',
+  ROOM_CODE: 'ROOM CODE',
+  FRIEND_DIRECT: 'FRIEND DIRECT',
+};
 
 const DashboardPage = () => {
   const { user } = useAuth();
@@ -31,9 +39,12 @@ const DashboardPage = () => {
     history,
     historyLoading,
     fetchHistory,
+    friends,
+    incomingRequests,
     sessionId,
     roomRole,
     batchDirection,
+    roomCode,
     peerUsername,
     roomHashFragment,
     shareUrl,
@@ -43,6 +54,7 @@ const DashboardPage = () => {
     peerStatus,
     stage,
     status,
+    pausedBy,
     connectionState,
     hashingState,
     progress,
@@ -60,6 +72,8 @@ const DashboardPage = () => {
     createRoomSession,
     acceptIncomingTransfer,
     declineIncomingTransfer,
+    pauseActiveTransfer,
+    resumeActiveTransfer,
     cancelActiveTransfer,
     acknowledgeReceipt,
     sendNewBatchInRoom,
@@ -68,6 +82,7 @@ const DashboardPage = () => {
 
   const [activeMode, setActiveMode] = useState('send');
   const [selectedFiles, setSelectedFiles] = useState([]);
+  const [expandedRoomId, setExpandedRoomId] = useState(null);
 
   const handleAddFiles = useCallback((incoming) => {
     setSelectedFiles((prev) => {
@@ -107,13 +122,24 @@ const DashboardPage = () => {
   };
 
   const isStreamingBusy =
-    Boolean(hashingState) || stage === 'connecting_tunnel' || stage === 'streaming';
+    Boolean(hashingState) ||
+    stage === 'connecting_tunnel' ||
+    stage === 'streaming' ||
+    stage === 'awaiting_approval';
 
   const canSendInRoom =
     Boolean(sessionId) &&
     (Boolean(peerUsername) || connectionState === 'connected' || transfer?.isLocked) &&
     !isStreamingBusy &&
     !incomingBatchPending;
+
+  const onlineFriendsCount = friends.filter((f) => f.isOnline).length;
+  const friendsBadgeText =
+    incomingRequests.length > 0
+      ? `${incomingRequests.length} req`
+      : onlineFriendsCount > 0
+        ? `${onlineFriendsCount} on`
+        : '';
 
   let pct = '0.0';
   if (status === 'COMPLETED' || stage === 'completed') {
@@ -138,7 +164,7 @@ const DashboardPage = () => {
         </div>
       )}
 
-      {/* Pinned Active Room Banner for both Sender & Receiver */}
+      {/* Pinned Active Room Banner */}
       {sessionId && (
         <div className="active-session-banner">
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap' }}>
@@ -148,7 +174,7 @@ const DashboardPage = () => {
             </span>
             <span className="mono" style={{ fontSize: '0.82rem', color: '#A3A3A3' }}>
               {peerUsername ? `Connected with @${peerUsername}` : peerStatus} · {status} ({pct}%)
-              {progress?.speedMBps ? ` · ${progress.speedMBps.toFixed(2)} MB/s` : ''}
+              {progress?.speedMBps && status === 'IN_PROGRESS' ? ` · ${progress.speedMBps.toFixed(2)} MB/s` : ''}
             </span>
           </div>
 
@@ -163,7 +189,7 @@ const DashboardPage = () => {
               <ArrowRight size={14} />
             </button>
 
-            {(stage === 'streaming' || stage === 'connecting_tunnel') && (
+            {(stage === 'streaming' || stage === 'connecting_tunnel' || status === 'PAUSED') && (
               <button
                 type="button"
                 className="btn-danger"
@@ -187,7 +213,6 @@ const DashboardPage = () => {
         </div>
       )}
 
-      {/* Show incoming batch prompt immediately on Dashboard regardless of active tab */}
       {incomingBatchPending && transfer && (
         <AcceptPrompt
           transfer={transfer}
@@ -216,7 +241,7 @@ const DashboardPage = () => {
           </p>
         </div>
 
-        <div className="workspace-tabs" role="tablist" aria-label="Transfer mode">
+        <div className="workspace-tabs" role="tablist" aria-label="Workspace mode">
           <button
             type="button"
             role="tab"
@@ -236,6 +261,16 @@ const DashboardPage = () => {
           >
             <ScanLine size={15} />
             <span>Receive Files</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeMode === 'friends'}
+            className={`workspace-tab ${activeMode === 'friends' ? 'active' : ''}`}
+            onClick={() => setActiveMode('friends')}
+          >
+            <Users size={15} />
+            <span>Friends{friendsBadgeText ? ` (${friendsBadgeText})` : ''}</span>
           </button>
         </div>
       </div>
@@ -287,14 +322,14 @@ const DashboardPage = () => {
                   {error && <div className="alert-error">{error}</div>}
 
                   <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                    {sessionId && shareUrl && (
+                    {sessionId && (shareUrl || roomCode) && (
                       <button
                         type="button"
                         className="btn-secondary"
                         onClick={() => setShowQrModal(true)}
                       >
                         <QrCode size={16} />
-                        <span>Show QR &amp; Share Link</span>
+                        <span>Show QR &amp; Code</span>
                       </button>
                     )}
 
@@ -319,24 +354,27 @@ const DashboardPage = () => {
 
               {error && sessionId && !canSendInRoom && <div className="alert-error">{error}</div>}
 
-              {sessionId && !incomingBatchPending && (
+              {sessionId && !incomingBatchPending && stage !== 'idle' && (
                 <TransferProgress
                   direction={batchDirection || 'outgoing'}
                   stage={stage}
                   progress={progress}
                   connectionState={connectionState}
                   status={status}
+                  pausedBy={pausedBy}
                   verificationResults={verificationResults}
                   acknowledged={acknowledged}
                   onAcknowledge={acknowledgeReceipt}
                   ackBusy={ackBusy}
+                  onPause={pauseActiveTransfer}
+                  onResume={resumeActiveTransfer}
                   onCancel={cancelActiveTransfer}
                   watchdogAlert={watchdogAlert}
                   logs={logs}
                 />
               )}
             </>
-          ) : (
+          ) : activeMode === 'receive' ? (
             <div className="card">
               <Suspense
                 fallback={
@@ -348,15 +386,17 @@ const DashboardPage = () => {
                 <QrScanner />
               </Suspense>
             </div>
+          ) : (
+            <FriendsPanel />
           )}
         </div>
 
-        {/* Right Pane: Transfer Audit Logs */}
+        {/* Right Pane: Room-Based Logs */}
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
           <div className="section-header" style={{ marginBottom: 0 }}>
             <div>
-              <h2 className="section-title">Transfer Logs</h2>
-              <p className="section-subtitle">Metadata &amp; ACK audit trail</p>
+              <h2 className="section-title">Room Logs</h2>
+              <p className="section-subtitle">One summary record per paired room</p>
             </div>
 
             <button
@@ -364,7 +404,7 @@ const DashboardPage = () => {
               className="btn-secondary"
               onClick={fetchHistory}
               disabled={historyLoading}
-              aria-label="Refresh transfer logs"
+              aria-label="Refresh room logs"
               style={{ padding: '0.45rem 0.65rem' }}
             >
               <RefreshCw size={14} />
@@ -382,75 +422,116 @@ const DashboardPage = () => {
                 borderRadius: '8px',
               }}
             >
-              No transfer sessions recorded yet.
+              No room sessions recorded yet.
             </div>
           ) : (
             <div className="history-list">
-              {history.map((item) => {
-                const senderId = item.sender?._id || item.sender;
-                const isSender = String(senderId) === String(user?.id);
-                const peerName = isSender ? item.receiver?.username : item.sender?.username;
+              {history.map((roomItem) => {
+                const hostId = roomItem.host?._id || roomItem.host;
+                const isHost = String(hostId) === String(user?.id);
+                const peerName = isHost ? roomItem.guest?.username : roomItem.host?.username;
                 const statusClass =
-                  item.status === 'COMPLETED'
+                  roomItem.status === 'COMPLETED' || roomItem.status === 'CLOSED'
                     ? 'completed'
-                    : item.status === 'REJECTED' ||
-                        item.status === 'FAILED' ||
-                        item.status === 'CANCELLED'
+                    : roomItem.status === 'CANCELLED'
                       ? 'failed'
                       : 'active';
 
-                return (
-                  <div key={item.batchId || item.sessionId} className="history-item">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
-                      <span
-                        className="mono"
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '0.3rem',
-                          fontSize: '0.73rem',
-                          color: '#A3A3A3',
-                        }}
-                      >
-                        {isSender ? <ArrowUpRight size={13} /> : <ArrowDownLeft size={13} />}
-                        {isSender ? 'SENT' : 'RECEIVED'}
-                        {peerName ? ` ${isSender ? 'TO' : 'FROM'} @${peerName}` : ''}
-                        {' · '}
-                        {item.files?.length || 0} {(item.files?.length || 0) === 1 ? 'FILE' : 'FILES'}
-                      </span>
+                const isExpanded = expandedRoomId === roomItem.roomId;
+                const batches = Array.isArray(roomItem.batches) ? roomItem.batches : [];
 
-                      <span className={`status-pill ${statusClass}`}>{item.status}</span>
+                return (
+                  <div
+                    key={roomItem.roomId}
+                    className="history-item"
+                    style={{ cursor: batches.length > 0 ? 'pointer' : 'default' }}
+                    onClick={() => {
+                      if (batches.length > 0) {
+                        setExpandedRoomId((prev) =>
+                          prev === roomItem.roomId ? null : roomItem.roomId
+                        );
+                      }
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <span className="mono" style={{ fontSize: '0.73rem', color: '#A3A3A3' }}>
+                        ROOM {roomItem.roomId?.slice(0, 8)} ·{' '}
+                        {MODE_LABELS[roomItem.connectionMode] || roomItem.connectionMode}
+                      </span>
+                      <span className={`status-pill ${statusClass}`}>{roomItem.status}</span>
                     </div>
 
-                    <p
-                      style={{
-                        fontSize: '0.84rem',
-                        color: '#FFFFFF',
-                        fontWeight: 500,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {sanitizeFileName(item.files?.[0]?.fileName || 'Unnamed payload')}
-                      {item.files?.length > 1 ? ` +${item.files.length - 1} more` : ''}
-                    </p>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                      <p style={{ fontSize: '0.86rem', color: '#FFFFFF', fontWeight: 600 }}>
+                        {peerName ? `Paired with @${peerName}` : 'Waiting for peer'}
+                      </p>
+                      {batches.length > 0 && (
+                        <span style={{ color: '#737373', display: 'inline-flex', alignItems: 'center', gap: '0.2rem', fontSize: '0.72rem' }} className="mono">
+                          {isExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                          {batches.length} {batches.length === 1 ? 'batch' : 'batches'}
+                        </span>
+                      )}
+                    </div>
 
                     <div
                       className="mono"
                       style={{
                         display: 'flex',
                         justifyContent: 'space-between',
+                        gap: '0.5rem',
+                        flexWrap: 'wrap',
                         fontSize: '0.72rem',
                         color: '#737373',
                       }}
                     >
-                      <span>{formatBytes(item.totalSize)}</span>
+                      <span>
+                        {roomItem.totalBatches || 0} batches · {roomItem.totalFiles || 0} files ·{' '}
+                        {formatBytes(roomItem.totalBytes || 0)}
+                      </span>
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
                         <Clock size={11} />
-                        {new Date(item.createdAt).toLocaleDateString()}
+                        {new Date(roomItem.closedAt || roomItem.openedAt || roomItem.createdAt).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
                       </span>
                     </div>
+
+                    {isExpanded && batches.length > 0 && (
+                      <div
+                        style={{
+                          marginTop: '0.45rem',
+                          paddingTop: '0.45rem',
+                          borderTop: '1px solid #262626',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '0.35rem',
+                        }}
+                      >
+                        {batches.map((b, idx) => (
+                          <div
+                            key={`${b.batchId}-${idx}`}
+                            className="mono"
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              fontSize: '0.71rem',
+                              color: '#A3A3A3',
+                              gap: '0.5rem',
+                            }}
+                          >
+                            <span>
+                              @{b.sender?.username || '?'} → @{b.receiver?.username || '?'} ·{' '}
+                              {b.fileCount} files ({formatBytes(b.totalBytes)})
+                            </span>
+                            <span style={{ color: b.status === 'COMPLETED' ? '#FFFFFF' : '#EF4444' }}>
+                              {b.status}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -462,6 +543,7 @@ const DashboardPage = () => {
       {showQrModal && (
         <QrShareModal
           shareUrl={shareUrl}
+          roomCode={roomCode}
           sessionId={sessionId}
           peerStatus={peerStatus}
           onClose={() => setShowQrModal(false)}
