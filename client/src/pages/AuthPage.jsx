@@ -23,6 +23,19 @@ const AuthPage = () => {
     e.preventDefault();
     setError('');
     setFieldErrors([]);
+
+    if (mode === 'register') {
+      const trimmedUser = username.trim();
+      if (!/^[a-zA-Z0-9_]{3,30}$/.test(trimmedUser)) {
+        setError('Username must be 3–30 characters (letters, numbers, and underscores only).');
+        return;
+      }
+      if (!/^(?=.*[A-Za-z])(?=.*\d).{8,}$/.test(password)) {
+        setError('Password must be at least 8 characters and include both letters and numbers.');
+        return;
+      }
+    }
+
     setSubmitting(true);
 
     try {

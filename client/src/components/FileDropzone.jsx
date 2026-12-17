@@ -18,12 +18,22 @@ const getFileIcon = (fileName) => {
 const FileDropzone = ({ files, onAddFiles, onRemoveFile, disabled, enablePaste = true }) => {
   const inputRef = useRef(null);
   const [dragging, setDragging] = useState(false);
+  const [dropWarning, setDropWarning] = useState('');
 
   const totalSize = files.reduce((sum, file) => sum + file.size, 0);
 
   const handleFiles = (fileList) => {
     if (!fileList || fileList.length === 0 || disabled) return;
-    onAddFiles(Array.from(fileList));
+    const incoming = Array.from(fileList);
+    const nonEmpty = incoming.filter((f) => f.size > 0);
+    if (nonEmpty.length < incoming.length) {
+      setDropWarning('Empty (0 B) files cannot be transferred and were skipped.');
+    } else {
+      setDropWarning('');
+    }
+    if (nonEmpty.length > 0) {
+      onAddFiles(nonEmpty);
+    }
   };
 
   useEffect(() => {
@@ -33,7 +43,7 @@ const FileDropzone = ({ files, onAddFiles, onRemoveFile, disabled, enablePaste =
       const clipboardFiles = event.clipboardData?.files;
       if (clipboardFiles && clipboardFiles.length > 0) {
         event.preventDefault();
-        onAddFiles(Array.from(clipboardFiles));
+        handleFiles(clipboardFiles);
       }
     };
 
@@ -98,6 +108,12 @@ const FileDropzone = ({ files, onAddFiles, onRemoveFile, disabled, enablePaste =
           Supports large installers, archives, and documents — streamed directly between devices
         </p>
       </div>
+
+      {dropWarning && (
+        <div className="alert-error" style={{ marginTop: '0.75rem' }}>
+          {dropWarning}
+        </div>
+      )}
 
       {files.length > 0 && (
         <div style={{ marginTop: '1rem' }}>

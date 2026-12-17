@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { Suspense, lazy, useCallback, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowDownLeft,
@@ -18,9 +18,10 @@ import { useTransfer } from '../context/TransferContext.jsx';
 import { formatBytes, sanitizeFileName } from '../utils/fileChunker.js';
 import FileDropzone from '../components/FileDropzone.jsx';
 import QrShareModal from '../components/QrShareModal.jsx';
-import QrScanner from '../components/QrScanner.jsx';
 import TransferProgress from '../components/TransferProgress.jsx';
 import AcceptPrompt from '../components/AcceptPrompt.jsx';
+
+const QrScanner = lazy(() => import('../components/QrScanner.jsx'));
 
 const DashboardPage = () => {
   const { user } = useAuth();
@@ -34,6 +35,7 @@ const DashboardPage = () => {
     roomRole,
     batchDirection,
     peerUsername,
+    roomHashFragment,
     shareUrl,
     showQrModal,
     setShowQrModal,
@@ -98,7 +100,7 @@ const DashboardPage = () => {
   const openActiveRoomView = () => {
     if (!sessionId) return;
     if (roomRole === 'receiver') {
-      navigate(`/receive/${sessionId}`);
+      navigate(`/receive/${sessionId}${roomHashFragment || ''}`);
     } else {
       navigate(`/room/${sessionId}`);
     }
@@ -336,7 +338,15 @@ const DashboardPage = () => {
             </>
           ) : (
             <div className="card">
-              <QrScanner />
+              <Suspense
+                fallback={
+                  <p className="mono" style={{ color: '#A3A3A3', padding: '2rem', textAlign: 'center' }}>
+                    LOADING SCANNER…
+                  </p>
+                }
+              >
+                <QrScanner />
+              </Suspense>
             </div>
           )}
         </div>

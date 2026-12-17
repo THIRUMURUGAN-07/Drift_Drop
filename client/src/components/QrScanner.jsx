@@ -3,9 +3,11 @@ import { useNavigate } from 'react-router-dom';
 import { Html5Qrcode } from 'html5-qrcode';
 import { ArrowRight, Camera, CameraOff, Link2 } from 'lucide-react';
 import { parseShareLink } from '../utils/crypto.js';
+import { useTransfer } from '../context/TransferContext.jsx';
 
 const QrScanner = () => {
   const navigate = useNavigate();
+  const { clearLeftRoomGuard } = useTransfer();
   const readerId = useId().replace(/:/g, '_');
   const scannerRef = useRef(null);
 
@@ -47,6 +49,7 @@ const QrScanner = () => {
     }
 
     setError('');
+    clearLeftRoomGuard(parsed.sessionId);
     navigate(`/receive/${parsed.sessionId}#key=${parsed.key}&token=${parsed.token}`);
     return true;
   };

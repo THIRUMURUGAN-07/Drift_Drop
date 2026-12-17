@@ -781,6 +781,9 @@ const registerSignalingHandler = (io) => {
       try {
         if (auth.room.hostSocketId === socket.id) auth.room.hostSocketId = null;
         if (auth.room.guestSocketId === socket.id) auth.room.guestSocketId = null;
+        if (!auth.room.hostSocketId && !auth.room.guestSocketId) {
+          activeRooms.delete(sessionId);
+        }
 
         socket.leave(sessionId);
         socket.data.sessionId = null;
@@ -819,6 +822,9 @@ const registerSignalingHandler = (io) => {
         if (room.guestSocketId === socket.id) {
           room.guestSocketId = null;
           targetSocketId = room.hostSocketId;
+        }
+        if (!room.hostSocketId && !room.guestSocketId) {
+          activeRooms.delete(sessionId);
         }
       }
 

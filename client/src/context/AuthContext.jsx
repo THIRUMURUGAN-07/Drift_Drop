@@ -74,6 +74,17 @@ export const AuthProvider = ({ children }) => {
     setUser(null);
   };
 
+  useEffect(() => {
+    const handleAuthExpired = () => {
+      disconnectSocket();
+      setToken(null);
+      setUser(null);
+    };
+
+    window.addEventListener('driftdrop:auth-expired', handleAuthExpired);
+    return () => window.removeEventListener('driftdrop:auth-expired', handleAuthExpired);
+  }, []);
+
   return (
     <AuthContext.Provider value={{ user, token, loading, login, register, logout }}>
       {children}

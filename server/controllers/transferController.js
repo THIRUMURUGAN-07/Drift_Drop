@@ -306,6 +306,48 @@ const applyBatchStatusUpdate = async (req, res, transfer, status) => {
 
   await emitLogUpdate(req, transfer);
 
+  // Notify peer over Socket.IO when REST fallback completes/cancels/declines a batch
+  const io = req.app.get('io');
+  if (io && populated) {
+    const otherUserId =
+      req.user.id === populated.sender?._id?.toString()
+        ? populated.receiver?._id?.toString()
+        : populated.sender?._id?.toString();
+
+    if (otherUserId) {
+      if (status === 'COMPLETED') {
+        io.to(`user:${otherUserId}`).emit('transfer-acknowledged', {
+          sessionId: populated.parentSessionId,
+          batchId: populated.batchId,
+          status: populated.status,
+          verified: true,
+          acknowledgedAt: populated.acknowledgedAt,
+          senderId: populated.sender?._id?.toString(),
+          senderUsername: populated.sender?.username,
+          receiverId: req.user.id,
+          receiverUsername: req.user.username,
+          by: { id: req.user.id, username: req.user.username },
+        });
+      } else if (status === 'CANCELLED') {
+        io.to(`user:${otherUserId}`).emit('transfer-cancelled', {
+          sessionId: populated.parentSessionId,
+          batchId: populated.batchId,
+          by: { id: req.user.id, username: req.user.username },
+          reason: `Cancelled by @${req.user.username}`,
+          status: 'CANCELLED',
+        });
+      } else if (status === 'REJECTED') {
+        io.to(`user:${otherUserId}`).emit('transfer-rejected', {
+          sessionId: populated.parentSessionId,
+          batchId: populated.batchId,
+          receiver: { id: req.user.id, username: req.user.username },
+          reason: 'Declined by receiver',
+          status: 'REJECTED',
+        });
+      }
+    }
+  }
+
   return res.status(200).json({
     success: true,
     message: `Transfer status updated to ${status}`,

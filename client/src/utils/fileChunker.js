@@ -410,6 +410,7 @@ export const attachReceiverStream = ({
   let activeFallbackChunks = null;
   let activeHasher = null;
   let expectedPacketIndex = 0;
+  let lastStorageMode = 'blob-fallback';
   let aborted = false;
   const verificationResults = [];
 
@@ -499,9 +500,11 @@ export const attachReceiverStream = ({
         if (preset?.mode === 'fsa') {
           activeWriter = preset.writable;
           activeFallbackChunks = null;
+          lastStorageMode = 'disk-stream';
         } else {
           activeWriter = null;
           activeFallbackChunks = [];
+          lastStorageMode = 'blob-fallback';
         }
         return;
       }
@@ -558,7 +561,7 @@ export const attachReceiverStream = ({
         emitProgress(
           sanitizeFileName(expectedFiles[expectedFiles.length - 1]?.fileName),
           expectedFiles.length - 1,
-          'disk-stream',
+          lastStorageMode,
           true
         );
 

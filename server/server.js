@@ -14,6 +14,7 @@ import { notFoundHandler, errorHandler } from './middlewares/errorMiddleware.js'
 dotenv.config();
 
 const app = express();
+app.set('trust proxy', 1);
 const httpServer = http.createServer(app);
 
 const clientOrigin = process.env.CLIENT_URL || 'http://localhost:5173';
@@ -72,6 +73,7 @@ app.use('/api/transfers', transferRoutes);
 
 // Initialize Socket.IO for WebRTC signaling
 const io = new Server(httpServer, {
+  maxHttpBufferSize: 128 * 1024, // 128 KB cap on signaling frames
   cors: {
     origin: clientOrigin,
     methods: ['GET', 'POST'],

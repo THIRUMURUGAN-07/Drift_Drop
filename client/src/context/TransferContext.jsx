@@ -46,6 +46,7 @@ export const TransferProvider = ({ children }) => {
   const [roomRole, setRoomRole] = useState(null); // 'sender' (host) | 'receiver' (guest)
   const [batchDirection, setBatchDirection] = useState(null); // 'outgoing' | 'incoming'
   const [peerUsername, setPeerUsername] = useState('');
+  const [roomHashFragment, setRoomHashFragment] = useState('');
   const [shareUrl, setShareUrl] = useState('');
   const [showQrModal, setShowQrModal] = useState(false);
   const [transfer, setTransfer] = useState(null);
@@ -80,6 +81,7 @@ export const TransferProvider = ({ children }) => {
   const sessionIdRef = useRef(null);
   const roomRoleRef = useRef(null);
   const intentionallyLeftRef = useRef(null);
+  const onIncomingChannelRef = useRef(null);
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
@@ -207,6 +209,7 @@ export const TransferProvider = ({ children }) => {
       setRoomRole(null);
       setBatchDirection(null);
       setPeerUsername('');
+      setRoomHashFragment('');
       setStage('idle');
       setTransfer(null);
       setHistory([]);
@@ -384,6 +387,10 @@ export const TransferProvider = ({ children }) => {
     [transfer, token, user?.id, appendLog, acknowledgeBatchReceipt]
   );
 
+  useEffect(() => {
+    onIncomingChannelRef.current = attachIncomingDataChannel;
+  }, [attachIncomingDataChannel]);
+
   const runOutgoingStream = useCallback(
     async (channel, payload) => {
       const socket = getSocket(token);
@@ -463,9 +470,12 @@ export const TransferProvider = ({ children }) => {
           if (state === 'connected') {
             setWatchdogAlert('');
             setPeerStatus('Direct encrypted tunnel active');
+          } else if (state === 'failed' || state === 'closed') {
+            destroyPeerConnection();
           }
         },
-        onError: (err) => {
+        onError: async (err) => {
+          await destroyPeerConnection();
           setError(err.message);
           setStatus('FAILED');
           setStage('failed');
@@ -478,7 +488,7 @@ export const TransferProvider = ({ children }) => {
         },
         onDataChannel: (channel, direction) => {
           if (direction === 'incoming') {
-            attachIncomingDataChannel(channel);
+            onIncomingChannelRef.current?.(channel);
           }
         },
       });
@@ -486,7 +496,7 @@ export const TransferProvider = ({ children }) => {
       peerManagerRef.current = manager;
       return manager;
     },
-    [token, appendLog, attachIncomingDataChannel]
+    [token, appendLog, destroyPeerConnection]
   );
 
   // Global Socket.IO room event listeners for the active session
@@ -625,7 +635,8 @@ export const TransferProvider = ({ children }) => {
     };
 
     const onTransferFailed = async ({ reason }) => {
-      await stopActiveStreams();
+      await destroyPeerConnection();
+      setConnectionState('');
       setError(reason || 'Transfer failed');
       setStatus('FAILED');
       setStage('failed');
@@ -656,6 +667,7 @@ export const TransferProvider = ({ children }) => {
       setRoomRole(null);
       setBatchDirection(null);
       setPeerUsername('');
+      setRoomHashFragment('');
       setShareUrl('');
       setShowQrModal(false);
       setTransfer(null);
@@ -874,6 +886,9 @@ export const TransferProvider = ({ children }) => {
         setRoomRole('receiver');
         setBatchDirection('incoming');
         setPeerUsername(hostUsername);
+        setRoomHashFragment(
+          keyFromHash && tokenFromHash ? `#key=${keyFromHash}&token=${tokenFromHash}` : ''
+        );
         setTransfer(data.transfer);
         setStatus(data.transfer.status);
         setShareUrl('');
@@ -936,7 +951,7 @@ export const TransferProvider = ({ children }) => {
 
       setIncomingBatchPending(false);
       setStatus('IN_PROGRESS');
-      setStage(manager.isConnected() ? 'streaming' : 'connecting_tunnel');
+      setStage('connecting_tunnel');
       appendLog('You accepted batch — opening secure tunnel', 'accent');
 
       socket.emit('accept-transfer', { sessionId, batchId: currentBatchId }, async (ackRes) => {
@@ -1110,6 +1125,7 @@ export const TransferProvider = ({ children }) => {
     setRoomRole(null);
     setBatchDirection(null);
     setPeerUsername('');
+    setRoomHashFragment('');
     setShareUrl('');
     setShowQrModal(false);
     setTransfer(null);
@@ -1127,6 +1143,12 @@ export const TransferProvider = ({ children }) => {
     fetchHistory();
   };
 
+  const clearLeftRoomGuard = useCallback((targetId) => {
+    if (!targetId || intentionallyLeftRef.current === targetId) {
+      intentionallyLeftRef.current = null;
+    }
+  }, []);
+
   return (
     <TransferContext.Provider
       value={{
@@ -1138,6 +1160,7 @@ export const TransferProvider = ({ children }) => {
         roomRole,
         batchDirection,
         peerUsername,
+        roomHashFragment,
         shareUrl,
         showQrModal,
         setShowQrModal,
@@ -1169,6 +1192,7 @@ export const TransferProvider = ({ children }) => {
         acknowledgeReceipt,
         sendNewBatchInRoom,
         closeAndLeaveRoom,
+        clearLeftRoomGuard,
       }}
     >
       {children}
