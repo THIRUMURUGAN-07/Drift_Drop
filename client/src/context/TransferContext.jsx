@@ -17,6 +17,7 @@ import {
 } from '../utils/crypto.js';
 import {
   attachReceiverStream,
+  formatHandshakeTimeoutError,
   prepareDiskWriters,
   sanitizeFileName,
   sendFilesOverChannel,
@@ -70,8 +71,10 @@ export const TransferProvider = ({ children }) => {
   const [logs, setLogs] = useState([]);
 
   const peerManagerRef = useRef(null);
+  const dataChannelRef = useRef(null);
   const abortControllerRef = useRef(null);
   const receiverStreamRef = useRef(null);
+  const incomingMessageHandlerRef = useRef(null);
   const aesKeyRef = useRef(null);
   const activePayloadRef = useRef(null);
   const pendingIncomingRef = useRef(null);
@@ -80,8 +83,11 @@ export const TransferProvider = ({ children }) => {
   const lastBytesValueRef = useRef(0);
   const sessionIdRef = useRef(null);
   const roomRoleRef = useRef(null);
+  const isHostRef = useRef(false);
+  const roomTokenRef = useRef('');
   const intentionallyLeftRef = useRef(null);
-  const onIncomingChannelRef = useRef(null);
+  const attemptIdRef = useRef(0);
+  const stageRef = useRef('idle');
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
@@ -90,6 +96,10 @@ export const TransferProvider = ({ children }) => {
   useEffect(() => {
     roomRoleRef.current = roomRole;
   }, [roomRole]);
+
+  useEffect(() => {
+    stageRef.current = stage;
+  }, [stage]);
 
   const appendLog = useCallback((text, tone = 'info') => {
     setLogs((prev) => [
@@ -149,25 +159,39 @@ export const TransferProvider = ({ children }) => {
     };
   }, [token]);
 
-  // 20s Connection Watchdog & 15s Stall Watchdog
+  // Attempt-bound connection diagnostic watchdog (20s) & active stream stall watchdog (15s)
   useEffect(() => {
     if (stage !== 'connecting_tunnel' && stage !== 'streaming') {
       setWatchdogAlert('');
       return undefined;
     }
 
+    const boundAttemptId = attemptIdRef.current;
     const startedAt = Date.now();
     if (stage === 'streaming' && lastByteTimestampRef.current === 0) {
       lastByteTimestampRef.current = Date.now();
     }
 
     const interval = setInterval(() => {
+      if (attemptIdRef.current !== boundAttemptId) {
+        clearInterval(interval);
+        return;
+      }
+
       const now = Date.now();
-      if (stage === 'connecting_tunnel' && connectionState !== 'connected') {
+      const channelOpen = peerManagerRef.current?.isChannelOpen();
+
+      if (stage === 'connecting_tunnel') {
+        if (channelOpen) {
+          setWatchdogAlert('');
+          clearInterval(interval);
+          return;
+        }
         if (now - startedAt >= 20000) {
-          setWatchdogAlert(
-            'Connection watchdog (20s): Peer tunnel is taking longer than expected. A strict NAT or firewall may require a TURN relay.'
+          const diag = formatHandshakeTimeoutError(
+            peerManagerRef.current?.getHandshakeState()
           );
+          setWatchdogAlert(diag);
         }
       } else if (stage === 'streaming') {
         if (lastByteTimestampRef.current > 0 && now - lastByteTimestampRef.current >= 15000) {
@@ -182,6 +206,8 @@ export const TransferProvider = ({ children }) => {
   }, [stage, connectionState]);
 
   const stopActiveStreams = useCallback(async () => {
+    attemptIdRef.current += 1;
+    incomingMessageHandlerRef.current = null;
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
@@ -194,6 +220,7 @@ export const TransferProvider = ({ children }) => {
 
   const destroyPeerConnection = useCallback(async () => {
     await stopActiveStreams();
+    dataChannelRef.current = null;
     if (peerManagerRef.current) {
       peerManagerRef.current.destroy();
       peerManagerRef.current = null;
@@ -204,6 +231,8 @@ export const TransferProvider = ({ children }) => {
     if (!token) {
       destroyPeerConnection();
       activeBatchRef.current = null;
+      isHostRef.current = false;
+      roomTokenRef.current = '';
       setSessionId(null);
       setBatchId(null);
       setRoomRole(null);
@@ -289,33 +318,16 @@ export const TransferProvider = ({ children }) => {
     [token, user?.id, appendLog, fetchHistory]
   );
 
-  const attachIncomingDataChannel = useCallback(
-    (channel) => {
-      const pending = pendingIncomingRef.current;
-      const batch = activeBatchRef.current;
-      const expectedFiles = pending?.expectedFiles || transfer?.files || [];
-      const preopenedWriters = pending?.preopenedWriters || new Map();
-      const currentBatchId = pending?.batchId || batch?.batchId;
-
-      if (!aesKeyRef.current || expectedFiles.length === 0) {
-        return;
+  const armIncomingReceiverStream = useCallback(
+    (targetBatchId, expectedFiles, preopenedWriters) => {
+      if (!aesKeyRef.current || !expectedFiles || expectedFiles.length === 0) {
+        return false;
       }
 
-      setProgress(null);
-      setVerificationResults([]);
-      setAllVerified(false);
-      setAcknowledged(false);
-      setStage('streaming');
-      setStatus('IN_PROGRESS');
-      setWatchdogAlert('');
-      lastByteTimestampRef.current = Date.now();
-      lastBytesValueRef.current = 0;
-      appendLog('Encrypted peer tunnel open — receiving packets', 'accent');
-
       const controller = attachReceiverStream({
-        dataChannel: channel,
+        attachDirectOnMessage: false,
         aesKey: aesKeyRef.current,
-        batchId: currentBatchId,
+        batchId: targetBatchId,
         expectedFiles,
         preopenedWriters,
         onProgress: (metrics) => {
@@ -324,9 +336,16 @@ export const TransferProvider = ({ children }) => {
             lastByteTimestampRef.current = Date.now();
             setWatchdogAlert('');
           }
+          if (stageRef.current !== 'streaming') {
+            setStage('streaming');
+          }
           setProgress(metrics);
         },
         onComplete: ({ batchId: doneBatchId, verificationResults: results, allVerified: verified }) => {
+          receiverStreamRef.current = null;
+          incomingMessageHandlerRef.current = null;
+          pendingIncomingRef.current = null;
+
           const totalBytes = expectedFiles.reduce((sum, f) => sum + f.fileSize, 0);
           setProgress((prev) => ({
             ...(prev || {}),
@@ -350,7 +369,6 @@ export const TransferProvider = ({ children }) => {
             return;
           }
 
-          // Automatically emit ACK strictly when receiver verifies all files for current batch
           const currentBatch = activeBatchRef.current;
           if (
             currentBatch &&
@@ -362,12 +380,18 @@ export const TransferProvider = ({ children }) => {
           }
         },
         onCancel: (reason) => {
+          receiverStreamRef.current = null;
+          incomingMessageHandlerRef.current = null;
+          pendingIncomingRef.current = null;
           setStatus('CANCELLED');
           setStage('cancelled');
           setWatchdogAlert('');
           appendLog(reason || 'Transfer cancelled by peer', 'error');
         },
         onError: (err) => {
+          receiverStreamRef.current = null;
+          incomingMessageHandlerRef.current = null;
+          pendingIncomingRef.current = null;
           setError(err.message);
           setStatus('FAILED');
           setStage('failed');
@@ -375,7 +399,7 @@ export const TransferProvider = ({ children }) => {
           if (sessionIdRef.current && token) {
             getSocket(token).emit('transfer-failed', {
               sessionId: sessionIdRef.current,
-              batchId: currentBatchId,
+              batchId: targetBatchId,
               reason: err.message,
             });
           }
@@ -383,40 +407,189 @@ export const TransferProvider = ({ children }) => {
       });
 
       receiverStreamRef.current = controller;
+      incomingMessageHandlerRef.current = controller.handleMessage;
+      return true;
     },
-    [transfer, token, user?.id, appendLog, acknowledgeBatchReceipt]
+    [token, user?.id, appendLog, acknowledgeBatchReceipt]
   );
 
-  useEffect(() => {
-    onIncomingChannelRef.current = attachIncomingDataChannel;
-  }, [attachIncomingDataChannel]);
+  const ensurePeerManager = useCallback(
+    (activeSessionId, isHostFlag) => {
+      if (peerManagerRef.current && peerManagerRef.current.sessionId === activeSessionId && !peerManagerRef.current.destroyed) {
+        if (typeof isHostFlag === 'boolean') {
+          peerManagerRef.current.isHost = isHostFlag;
+        }
+        return peerManagerRef.current;
+      }
+
+      if (peerManagerRef.current) {
+        peerManagerRef.current.destroy();
+        peerManagerRef.current = null;
+      }
+
+      const socket = getSocket(token);
+      const manager = new PeerConnectionManager({
+        socket,
+        sessionId: activeSessionId,
+        isHost: isHostFlag,
+        onDiagnostic: (message, level) => {
+          appendLog(message, level);
+        },
+        onStateChange: (state) => {
+          setConnectionState(state);
+          if (state === 'connected') {
+            setWatchdogAlert('');
+            setPeerStatus('Direct encrypted tunnel active');
+          } else if (state === 'failed') {
+            if (stageRef.current === 'connecting_tunnel' || stageRef.current === 'streaming') {
+              setWatchdogAlert(
+                'Direct peer connection blocked by network/firewall — a relay server may be required'
+              );
+            }
+          }
+        },
+        onChannelStateChange: (channelState, channel) => {
+          if (channel) {
+            dataChannelRef.current = channel;
+          }
+          if (channelState === 'open') {
+            setWatchdogAlert('');
+            setConnectionState('connected');
+            setPeerStatus('Direct encrypted tunnel active');
+            // If receiver was waiting in connecting_tunnel, transition strictly when open
+            if (
+              pendingIncomingRef.current &&
+              incomingMessageHandlerRef.current &&
+              stageRef.current === 'connecting_tunnel'
+            ) {
+              setStage('streaming');
+              setStatus('IN_PROGRESS');
+              lastByteTimestampRef.current = Date.now();
+              lastBytesValueRef.current = 0;
+              appendLog('Encrypted peer tunnel open — receiving packets', 'accent');
+            }
+          }
+        },
+        onDataChannel: (channel) => {
+          dataChannelRef.current = channel;
+          if (channel.readyState === 'open') {
+            setWatchdogAlert('');
+            setConnectionState('connected');
+            setPeerStatus('Direct encrypted tunnel active');
+            if (
+              pendingIncomingRef.current &&
+              incomingMessageHandlerRef.current &&
+              stageRef.current === 'connecting_tunnel'
+            ) {
+              setStage('streaming');
+              setStatus('IN_PROGRESS');
+              lastByteTimestampRef.current = Date.now();
+              lastBytesValueRef.current = 0;
+              appendLog('Encrypted peer tunnel open — receiving packets', 'accent');
+            }
+          }
+        },
+        onMessage: (rawData) => {
+          if (incomingMessageHandlerRef.current) {
+            incomingMessageHandlerRef.current(rawData);
+          }
+        },
+        onError: (err) => {
+          // Only surface fatal negotiation errors if an active batch was in flight
+          appendLog(err?.message || 'Peer connection error', 'error');
+          if (stageRef.current === 'connecting_tunnel' || stageRef.current === 'streaming') {
+            setError(err?.message || 'Peer connection error');
+            setStatus('FAILED');
+            setStage('failed');
+            socket.emit('transfer-failed', {
+              sessionId: activeSessionId,
+              batchId: activeBatchRef.current?.batchId,
+              reason: err?.message || 'Peer connection error',
+            });
+          }
+        },
+      });
+
+      peerManagerRef.current = manager;
+      dataChannelRef.current = manager.getLiveChannel();
+      return manager;
+    },
+    [token, appendLog]
+  );
 
   const runOutgoingStream = useCallback(
-    async (channel, payload) => {
+    async (payload) => {
+      const activeSessId = sessionIdRef.current;
+      if (!activeSessId || !token) return;
+
       const socket = getSocket(token);
       await stopActiveStreams();
+
+      attemptIdRef.current += 1;
+      const currentAttemptId = attemptIdRef.current;
 
       const abortController = new AbortController();
       abortControllerRef.current = abortController;
 
       const totalBytes = payload.fileEntries.reduce((sum, entry) => sum + entry.file.size, 0);
+      const manager = ensurePeerManager(activeSessId, isHostRef.current);
 
-      setStage('streaming');
+      setStage('connecting_tunnel');
       setStatus('IN_PROGRESS');
       setWatchdogAlert('');
-      lastByteTimestampRef.current = Date.now();
-      lastBytesValueRef.current = 0;
-      appendLog('Encrypted peer tunnel open — streaming packets', 'accent');
 
       try {
+        // Trigger negotiation only if persistent tunnel is not open yet
+        if (!manager.isChannelOpen()) {
+          if (isHostRef.current) {
+            const pcState = manager.pc?.connectionState;
+            if (!manager.dataChannel || manager.isConnectionBroken() || pcState === 'new' || pcState === 'disconnected') {
+              manager.initiateOffer({ iceRestart: pcState === 'disconnected' }).catch(() => {});
+            }
+          } else {
+            const pcState = manager.pc?.connectionState;
+            if (!manager.dataChannel || manager.isConnectionBroken() || pcState === 'new' || pcState === 'disconnected') {
+              manager.requestRenegotiation({ iceRestart: pcState === 'disconnected' });
+            }
+          }
+        }
+
         const result = await sendFilesOverChannel({
-          dataChannel: channel,
-          peerConnection: peerManagerRef.current?.pc,
+          getChannel: () => peerManagerRef.current?.getLiveChannel() || dataChannelRef.current,
+          getPeerConnection: () => peerManagerRef.current?.pc,
           batchId: payload.batchId,
           fileEntries: payload.fileEntries,
           aesKey: payload.aesKey,
           signal: abortController.signal,
+          getHandshakeState: () => peerManagerRef.current?.getHandshakeState(),
+          onRetryIceRestart: () => {
+            if (attemptIdRef.current !== currentAttemptId || abortController.signal.aborted) {
+              return;
+            }
+            appendLog('Connection taking longer than expected — retrying handshake', 'info');
+            if (isHostRef.current) {
+              peerManagerRef.current?.initiateOffer({ iceRestart: true }).catch(() => {});
+            } else {
+              peerManagerRef.current?.requestRenegotiation({ iceRestart: true });
+            }
+          },
+          onChannelOpen: (openChannel) => {
+            if (attemptIdRef.current !== currentAttemptId || abortController.signal.aborted) {
+              return;
+            }
+            if (!openChannel || openChannel.readyState !== 'open') {
+              return;
+            }
+            dataChannelRef.current = openChannel;
+            setStage('streaming');
+            setStatus('IN_PROGRESS');
+            setWatchdogAlert('');
+            lastByteTimestampRef.current = Date.now();
+            lastBytesValueRef.current = 0;
+            appendLog('Encrypted peer tunnel open — streaming packets', 'accent');
+          },
           onProgress: (metrics) => {
+            if (attemptIdRef.current !== currentAttemptId) return;
             if (metrics.bytesTransferred > lastBytesValueRef.current) {
               lastBytesValueRef.current = metrics.bytesTransferred;
               lastByteTimestampRef.current = Date.now();
@@ -426,7 +599,7 @@ export const TransferProvider = ({ children }) => {
           },
         });
 
-        if (!result?.aborted && !abortController.signal.aborted) {
+        if (!result?.aborted && !abortController.signal.aborted && attemptIdRef.current === currentAttemptId) {
           setProgress((prev) => ({
             ...(prev || {}),
             batchId: payload.batchId,
@@ -438,65 +611,21 @@ export const TransferProvider = ({ children }) => {
           appendLog('All packets transmitted — awaiting peer receipt ACK', 'info');
         }
       } catch (err) {
-        if (!abortController.signal.aborted) {
+        if (!abortController.signal.aborted && err?.name !== 'AbortError' && attemptIdRef.current === currentAttemptId) {
           setError(err.message);
           setStatus('FAILED');
           setStage('failed');
+          setWatchdogAlert('');
           appendLog(`Transmission failed: ${err.message}`, 'error');
           socket.emit('transfer-failed', {
-            sessionId: sessionIdRef.current,
+            sessionId: activeSessId,
             batchId: payload.batchId,
             reason: err.message,
           });
         }
       }
     },
-    [token, stopActiveStreams, appendLog]
-  );
-
-  const ensurePeerManager = useCallback(
-    (activeSessionId, roleHint) => {
-      if (peerManagerRef.current) {
-        return peerManagerRef.current;
-      }
-
-      const socket = getSocket(token);
-      const manager = new PeerConnectionManager({
-        socket,
-        sessionId: activeSessionId,
-        role: roleHint,
-        onStateChange: (state) => {
-          setConnectionState(state);
-          if (state === 'connected') {
-            setWatchdogAlert('');
-            setPeerStatus('Direct encrypted tunnel active');
-          } else if (state === 'failed' || state === 'closed') {
-            destroyPeerConnection();
-          }
-        },
-        onError: async (err) => {
-          await destroyPeerConnection();
-          setError(err.message);
-          setStatus('FAILED');
-          setStage('failed');
-          appendLog(err.message, 'error');
-          socket.emit('transfer-failed', {
-            sessionId: activeSessionId,
-            batchId: activeBatchRef.current?.batchId,
-            reason: err.message,
-          });
-        },
-        onDataChannel: (channel, direction) => {
-          if (direction === 'incoming') {
-            onIncomingChannelRef.current?.(channel);
-          }
-        },
-      });
-
-      peerManagerRef.current = manager;
-      return manager;
-    },
-    [token, appendLog, destroyPeerConnection]
+    [token, stopActiveStreams, ensurePeerManager, appendLog]
   );
 
   // Global Socket.IO room event listeners for the active session
@@ -504,19 +633,48 @@ export const TransferProvider = ({ children }) => {
     if (!sessionId || !token) return undefined;
     const socket = getSocket(token);
 
-    const onPeerJoined = ({ peer }) => {
-      const name = peer?.username || 'peer';
+    const onSocketConnect = () => {
+      if (!sessionIdRef.current) return;
+      socket.emit('join-room', {
+        sessionId: sessionIdRef.current,
+        role: isHostRef.current ? 'sender' : 'receiver',
+        roomAccessToken: roomTokenRef.current || undefined,
+      });
+    };
+
+    const onPeerJoined = ({ peer, peerUsername: joinedName, initiator }) => {
+      const name = joinedName || peer?.username || 'peer';
+      const amHost = typeof initiator === 'boolean' ? initiator : isHostRef.current;
+      isHostRef.current = amHost;
+
       setPeerUsername(name);
       setPeerStatus(`Connected with @${name}`);
       appendLog(`Peer @${name} verified room token and joined`, 'accent');
       setStage((prev) => (prev === 'waiting_peer' ? 'awaiting_approval' : prev));
+
+      const manager = ensurePeerManager(sessionId, amHost);
+      // Host proactively establishes the single persistent 'drift-data' tunnel on join
+      if (amHost && !manager.isChannelOpen()) {
+        manager.initiateOffer().catch((err) => {
+          appendLog(`Handshake offer error: ${err?.message || 'failed'}`, 'error');
+        });
+      }
+    };
+
+    const onRenegotiateRequest = ({ sessionId: reqSessId, iceRestart }) => {
+      if (reqSessId !== sessionId || !isHostRef.current) return;
+      const manager = ensurePeerManager(sessionId, true);
+      if (!manager.isChannelOpen()) {
+        manager.initiateOffer({ iceRestart: Boolean(iceRestart) }).catch((err) => {
+          appendLog(`Handshake refresh error: ${err?.message || 'failed'}`, 'error');
+        });
+      }
     };
 
     const onTransferAccepted = async ({ batchId: acceptedBatchId, receiver, receiverUsername }) => {
       const payload = activePayloadRef.current;
       const batch = activeBatchRef.current;
 
-      // Ignore if this peer is not the outgoing sender of this batch
       if (!payload || !batch || batch.role !== 'sender') return;
       if (acceptedBatchId && payload.batchId && acceptedBatchId !== payload.batchId) return;
 
@@ -527,28 +685,9 @@ export const TransferProvider = ({ children }) => {
       setStage('connecting_tunnel');
       setShowQrModal(false);
       setWatchdogAlert('');
-      appendLog(`@${peerName} accepted batch — establishing tunnel`, 'accent');
+      appendLog(`@${peerName} accepted batch — preparing stream`, 'accent');
 
-      const manager = ensurePeerManager(sessionId, roomRoleRef.current || 'sender');
-
-      try {
-        let channel;
-        if (manager.isConnected()) {
-          channel = manager.openNewDataChannel(
-            payload.channelLabel || `drift-drop-batch-${Date.now()}`
-          );
-        } else {
-          channel = await manager.initiateOffer(
-            payload.channelLabel || `drift-drop-stream`
-          );
-        }
-        await runOutgoingStream(channel, payload);
-      } catch (err) {
-        setError(err.message);
-        setStatus('FAILED');
-        setStage('failed');
-        appendLog(`Tunnel setup error: ${err.message}`, 'error');
-      }
+      await runOutgoingStream(payload);
     };
 
     const onTransferRejected = ({ reason }) => {
@@ -563,6 +702,7 @@ export const TransferProvider = ({ children }) => {
 
     const onTransferCancelled = async ({ reason }) => {
       await stopActiveStreams();
+      pendingIncomingRef.current = null;
       setStatus('CANCELLED');
       setStage('cancelled');
       setIncomingBatchPending(false);
@@ -572,7 +712,7 @@ export const TransferProvider = ({ children }) => {
       fetchHistory();
     };
 
-    const onNewBatchOffer = ({
+    const onNewBatchOffer = async ({
       batchId: incomingBatchId,
       senderId,
       senderUsername,
@@ -580,6 +720,9 @@ export const TransferProvider = ({ children }) => {
       totalSize,
       from,
     }) => {
+      await stopActiveStreams();
+      pendingIncomingRef.current = null;
+
       const fromUser = senderUsername || from?.username || 'peer';
       const fromId = senderId || from?.id;
 
@@ -635,14 +778,19 @@ export const TransferProvider = ({ children }) => {
     };
 
     const onTransferFailed = async ({ reason }) => {
-      await destroyPeerConnection();
-      setConnectionState('');
+      await stopActiveStreams();
+      pendingIncomingRef.current = null;
       setError(reason || 'Transfer failed');
       setStatus('FAILED');
       setStage('failed');
       setWatchdogAlert('');
       appendLog(reason || 'Transfer failed', 'error');
       fetchHistory();
+    };
+
+    const onSignalError = ({ event, reason }) => {
+      const msg = reason ? `Signaling notice (${event}): ${reason}` : `Signaling notice (${event})`;
+      appendLog(msg, 'error');
     };
 
     const onRoomError = ({ message }) => {
@@ -662,6 +810,8 @@ export const TransferProvider = ({ children }) => {
       pendingIncomingRef.current = null;
       activeBatchRef.current = null;
       aesKeyRef.current = null;
+      isHostRef.current = false;
+      roomTokenRef.current = '';
       setSessionId(null);
       setBatchId(null);
       setRoomRole(null);
@@ -680,25 +830,31 @@ export const TransferProvider = ({ children }) => {
       fetchHistory();
     };
 
+    socket.on('connect', onSocketConnect);
     socket.on('peer-joined', onPeerJoined);
+    socket.on('renegotiate-request', onRenegotiateRequest);
     socket.on('transfer-accepted', onTransferAccepted);
     socket.on('transfer-rejected', onTransferRejected);
     socket.on('transfer-cancelled', onTransferCancelled);
     socket.on('new-batch-offer', onNewBatchOffer);
     socket.on('transfer-acknowledged', onTransferAcknowledged);
     socket.on('transfer-failed', onTransferFailed);
+    socket.on('signal-error', onSignalError);
     socket.on('room-error', onRoomError);
     socket.on('peer-disconnected', onPeerDisconnected);
     socket.on('room-closed', onRoomClosed);
 
     return () => {
+      socket.off('connect', onSocketConnect);
       socket.off('peer-joined', onPeerJoined);
+      socket.off('renegotiate-request', onRenegotiateRequest);
       socket.off('transfer-accepted', onTransferAccepted);
       socket.off('transfer-rejected', onTransferRejected);
       socket.off('transfer-cancelled', onTransferCancelled);
       socket.off('new-batch-offer', onNewBatchOffer);
       socket.off('transfer-acknowledged', onTransferAcknowledged);
       socket.off('transfer-failed', onTransferFailed);
+      socket.off('signal-error', onSignalError);
       socket.off('room-error', onRoomError);
       socket.off('peer-disconnected', onPeerDisconnected);
       socket.off('room-closed', onRoomClosed);
@@ -780,6 +936,9 @@ export const TransferProvider = ({ children }) => {
       const createdBatchId = data.transfer.batchId;
       const roomAccessToken = data.roomAccessToken;
 
+      isHostRef.current = true;
+      roomTokenRef.current = roomAccessToken || '';
+
       activeBatchRef.current = {
         batchId: createdBatchId,
         role: 'sender',
@@ -795,9 +954,10 @@ export const TransferProvider = ({ children }) => {
         batchId: createdBatchId,
         fileEntries,
         aesKey,
-        channelLabel: 'drift-drop-stream',
       };
 
+      // Bind signaling listeners immediately before joining room
+      ensurePeerManager(createdSessionId, true);
       const socket = getSocket(token);
       socket.emit('join-room', { sessionId: createdSessionId, role: 'sender' });
 
@@ -854,6 +1014,9 @@ export const TransferProvider = ({ children }) => {
         const hostUsername = data.transfer.host?.username || data.transfer.sender?.username || 'peer';
         const targetBatchId = data.transfer.batchId;
 
+        isHostRef.current = false;
+        roomTokenRef.current = tokenFromHash || '';
+
         activeBatchRef.current = {
           batchId: targetBatchId,
           role: 'receiver',
@@ -864,6 +1027,9 @@ export const TransferProvider = ({ children }) => {
           files: data.transfer.files,
           totalBytes: data.transfer.totalSize,
         };
+
+        // Pre-bind PeerConnectionManager (answerer) before emitting join-room so offer is never missed
+        ensurePeerManager(targetSessionId, false);
 
         const socket = getSocket(token);
         socket.emit(
@@ -917,7 +1083,7 @@ export const TransferProvider = ({ children }) => {
         setLoadingSession(false);
       }
     },
-    [token, user?.id, user?.username, destroyPeerConnection, appendLog]
+    [token, user?.id, user?.username, destroyPeerConnection, ensurePeerManager, appendLog]
   );
 
   const acceptIncomingTransfer = async () => {
@@ -940,20 +1106,46 @@ export const TransferProvider = ({ children }) => {
         preopenedWriters = new Map();
       }
 
+      await stopActiveStreams();
+      attemptIdRef.current += 1;
+
+      setProgress(null);
+      setVerificationResults([]);
+      setAllVerified(false);
+      setAcknowledged(false);
+      setIncomingBatchPending(false);
+      setWatchdogAlert('');
+      setStatus('IN_PROGRESS');
+
       pendingIncomingRef.current = {
         batchId: currentBatchId,
         expectedFiles: transfer.files,
         preopenedWriters,
       };
 
-      const manager = ensurePeerManager(sessionId, roomRoleRef.current || 'receiver');
+      // Arm receiver stream BEFORE emitting accept-transfer so early packets are never lost
+      armIncomingReceiverStream(currentBatchId, transfer.files, preopenedWriters);
+
+      const manager = ensurePeerManager(sessionId, isHostRef.current);
+      dataChannelRef.current = manager.getLiveChannel();
+
+      if (manager.isChannelOpen()) {
+        setStage('streaming');
+        lastByteTimestampRef.current = Date.now();
+        lastBytesValueRef.current = 0;
+        appendLog('Encrypted peer tunnel open — receiving packets', 'accent');
+      } else {
+        setStage('connecting_tunnel');
+        appendLog('You accepted batch — waiting for encrypted peer tunnel', 'accent');
+        const pcState = manager.pc?.connectionState;
+        if (!isHostRef.current && (!manager.dataChannel || manager.isConnectionBroken() || pcState === 'new' || pcState === 'disconnected')) {
+          manager.requestRenegotiation({ iceRestart: pcState === 'disconnected' });
+        } else if (isHostRef.current && !manager.makingOffer && (!manager.dataChannel || manager.isConnectionBroken() || pcState === 'new' || pcState === 'disconnected')) {
+          manager.initiateOffer({ iceRestart: pcState === 'disconnected' }).catch(() => {});
+        }
+      }
+
       const socket = getSocket(token);
-
-      setIncomingBatchPending(false);
-      setStatus('IN_PROGRESS');
-      setStage('connecting_tunnel');
-      appendLog('You accepted batch — opening secure tunnel', 'accent');
-
       socket.emit('accept-transfer', { sessionId, batchId: currentBatchId }, async (ackRes) => {
         if (ackRes && !ackRes.ok && currentBatchId) {
           await api
@@ -995,6 +1187,7 @@ export const TransferProvider = ({ children }) => {
     if (!sessionId) return;
     const currentBatchId = activeBatchRef.current?.batchId || batchId;
     await stopActiveStreams();
+    pendingIncomingRef.current = null;
 
     const socket = getSocket(token);
     socket.emit(
@@ -1041,13 +1234,11 @@ export const TransferProvider = ({ children }) => {
     try {
       const { fileEntries, metadataPayload } = await prepareFileEntries(files);
 
-      // Persist new TransferLog with its own batchId and parentSessionId
       const { data } = await api.post(`/transfers/${sessionId}/batch`, {
         files: metadataPayload,
       });
 
       const createdBatchId = data.transfer.batchId;
-      const channelLabel = `drift-batch-${createdBatchId}`;
 
       activeBatchRef.current = {
         batchId: createdBatchId,
@@ -1064,7 +1255,6 @@ export const TransferProvider = ({ children }) => {
         batchId: createdBatchId,
         fileEntries,
         aesKey: aesKeyRef.current,
-        channelLabel,
       };
 
       setBatchId(createdBatchId);
@@ -1081,7 +1271,6 @@ export const TransferProvider = ({ children }) => {
         {
           sessionId,
           batchId: createdBatchId,
-          channelLabel,
           files: metadataPayload,
         },
         (ackRes) => {
@@ -1120,6 +1309,8 @@ export const TransferProvider = ({ children }) => {
     pendingIncomingRef.current = null;
     activeBatchRef.current = null;
     aesKeyRef.current = null;
+    isHostRef.current = false;
+    roomTokenRef.current = '';
     setSessionId(null);
     setBatchId(null);
     setRoomRole(null);

@@ -45,50 +45,163 @@ export const getEffectiveChunkSize = (peerConnection) => {
 };
 
 /**
- * Waits for an RTCDataChannel to enter 'open' state up to timeoutMs before streaming.
+ * Builds an exact diagnostic timeout message from the latest WebRTC handshake state.
  */
-export const waitForChannelOpen = (dataChannel, timeoutMs = 20000) => {
-  if (!dataChannel) {
-    return Promise.reject(new Error('DataChannel instance is missing'));
+export const formatHandshakeTimeoutError = (state) => {
+  if (!state) {
+    return 'Timed out waiting for peer tunnel to open (30s)';
   }
-  if (dataChannel.readyState === 'open') {
-    return Promise.resolve();
+  if (!state.offerSent && !state.offerReceived) {
+    return 'Timed out waiting for peer handshake offer';
   }
-  if (dataChannel.readyState === 'closing' || dataChannel.readyState === 'closed') {
-    return Promise.reject(new Error('DataChannel closed before opening'));
+  if ((state.offerSent && !state.answerReceived) || (state.offerReceived && !state.answerSent)) {
+    return 'Timed out waiting for peer handshake answer';
+  }
+  if (state.iceState === 'connected' || state.iceState === 'completed') {
+    return 'Network path connected, but data channel failed to open';
+  }
+  if (
+    state.iceState === 'checking' ||
+    state.iceState === 'failed' ||
+    state.iceState === 'disconnected' ||
+    state.iceState === 'new'
+  ) {
+    return 'Direct peer connection blocked by network/firewall — a relay server may be required';
+  }
+  return 'Timed out waiting for peer tunnel to open (30s)';
+};
+
+/**
+ * Waits for the live RTCDataChannel (resolved via getter so renegotiation swaps are tracked)
+ * to enter 'open' state up to timeoutMs (default 30s), triggering iceRestart at 10s.
+ */
+export const waitForChannelOpen = (channelOrGetter, timeoutMs = 30000, options = {}) => {
+  const { signal, onRetryIceRestart, getHandshakeState } = options;
+  const resolveChannel = () =>
+    typeof channelOrGetter === 'function' ? channelOrGetter() : channelOrGetter;
+
+  if (signal?.aborted) {
+    const abortErr = new Error('Transfer cancelled');
+    abortErr.name = 'AbortError';
+    return Promise.reject(abortErr);
+  }
+
+  const initialChannel = resolveChannel();
+  if (initialChannel?.readyState === 'open') {
+    return Promise.resolve(initialChannel);
   }
 
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      cleanup();
-      reject(new Error('Timed out waiting for peer tunnel to open (20s)'));
-    }, timeoutMs);
+    let settled = false;
+    let boundChannel = null;
+    let iceRetryTriggered = false;
+
+    const cleanupChannelListeners = () => {
+      if (!boundChannel) return;
+      boundChannel.removeEventListener('open', onChannelEvent);
+      boundChannel.removeEventListener('close', onChannelClose);
+      boundChannel.removeEventListener('error', onChannelEvent);
+      boundChannel = null;
+    };
 
     const cleanup = () => {
-      clearTimeout(timer);
-      dataChannel.removeEventListener('open', onOpen);
-      dataChannel.removeEventListener('close', onClose);
-      dataChannel.removeEventListener('error', onError);
+      clearTimeout(timeoutTimer);
+      clearTimeout(iceRetryTimer);
+      clearInterval(pollTimer);
+      cleanupChannelListeners();
+      if (signal) signal.removeEventListener('abort', onAbort);
     };
 
-    const onOpen = () => {
+    const finishResolve = (ch) => {
+      if (settled) return;
+      settled = true;
       cleanup();
-      resolve();
+      resolve(ch);
     };
 
-    const onClose = () => {
+    const finishReject = (err) => {
+      if (settled) return;
+      settled = true;
       cleanup();
-      reject(new Error('Peer DataChannel closed before opening'));
+      reject(err);
     };
 
-    const onError = () => {
-      cleanup();
-      reject(new Error('Peer DataChannel error before opening'));
+    const onAbort = () => {
+      const abortErr = new Error('Transfer cancelled');
+      abortErr.name = 'AbortError';
+      finishReject(abortErr);
     };
 
-    dataChannel.addEventListener('open', onOpen);
-    dataChannel.addEventListener('close', onClose);
-    dataChannel.addEventListener('error', onError);
+    const bindIfChanged = () => {
+      const current = resolveChannel();
+      if (!current) return null;
+      if (current.readyState === 'open') {
+        finishResolve(current);
+        return current;
+      }
+      if (current !== boundChannel) {
+        cleanupChannelListeners();
+        boundChannel = current;
+        boundChannel.addEventListener('open', onChannelEvent);
+        boundChannel.addEventListener('close', onChannelClose);
+        boundChannel.addEventListener('error', onChannelEvent);
+      }
+      return current;
+    };
+
+    const onChannelEvent = () => {
+      const current = resolveChannel();
+      if (current?.readyState === 'open') {
+        finishResolve(current);
+      }
+    };
+
+    const onChannelClose = () => {
+      // Do not fail immediately if a renegotiation swaps in a new channel; let poll/timeout handle
+      const current = resolveChannel();
+      if (current && current !== boundChannel) {
+        bindIfChanged();
+      }
+    };
+
+    const iceRetryTimer =
+      onRetryIceRestart && timeoutMs > 10000
+        ? setTimeout(() => {
+            if (settled || iceRetryTriggered || signal?.aborted) return;
+            const current = resolveChannel();
+            if (current?.readyState === 'open') {
+              finishResolve(current);
+              return;
+            }
+            iceRetryTriggered = true;
+            Promise.resolve(onRetryIceRestart()).catch(() => {});
+          }, 10000)
+        : null;
+
+    const timeoutTimer = setTimeout(() => {
+      const current = resolveChannel();
+      if (current?.readyState === 'open') {
+        finishResolve(current);
+        return;
+      }
+      const state = getHandshakeState ? getHandshakeState() : null;
+      finishReject(new Error(formatHandshakeTimeoutError(state)));
+    }, timeoutMs);
+
+    const pollTimer = setInterval(() => {
+      if (settled) return;
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      bindIfChanged();
+    }, 200);
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    bindIfChanged();
   });
 };
 
@@ -173,18 +286,38 @@ const sendBinaryPacketSafe = async (dataChannel, packetBuffer, signal) => {
  * [4-byte packetIndex][12-byte IV][ciphertext] with hard 4 MB / 1 MB backpressure.
  */
 export const sendFilesOverChannel = async ({
-  dataChannel,
-  peerConnection,
+  dataChannel: initialDataChannel,
+  getChannel,
+  peerConnection: initialPeerConnection,
+  getPeerConnection,
   batchId,
   fileEntries,
   aesKey,
+  onChannelOpen,
+  onRetryIceRestart,
+  getHandshakeState,
   onProgress,
   signal,
 }) => {
-  await waitForChannelOpen(dataChannel, 20000);
+  const resolveChannel = () => (getChannel ? getChannel() : initialDataChannel);
+  const dataChannel = await waitForChannelOpen(resolveChannel, 30000, {
+    signal,
+    onRetryIceRestart,
+    getHandshakeState,
+  });
+
+  if (signal?.aborted || !dataChannel || dataChannel.readyState !== 'open') {
+    return { aborted: true };
+  }
+
+  if (onChannelOpen) {
+    onChannelOpen(dataChannel);
+  }
+
   dataChannel.bufferedAmountLowThreshold = BUFFER_LOW_WATER_MARK;
 
-  const effectiveChunkSize = getEffectiveChunkSize(peerConnection);
+  const activePc = getPeerConnection ? getPeerConnection() : initialPeerConnection;
+  const effectiveChunkSize = getEffectiveChunkSize(activePc);
   const totalBytes = fileEntries.reduce((sum, entry) => sum + entry.file.size, 0);
   const totalChunks = fileEntries.reduce(
     (sum, entry) => sum + Math.max(1, Math.ceil(entry.file.size / effectiveChunkSize)),
@@ -385,6 +518,7 @@ const triggerBlobDownload = (chunks, fileName, mimeType) => {
  */
 export const attachReceiverStream = ({
   dataChannel,
+  attachDirectOnMessage = true,
   aesKey,
   batchId,
   expectedFiles,
@@ -626,10 +760,10 @@ export const attachReceiverStream = ({
     );
   };
 
-  dataChannel.onmessage = (event) => {
+  const handleMessage = (rawData) => {
     if (aborted) return;
     processingQueue = processingQueue
-      .then(() => processMessage(event.data))
+      .then(() => processMessage(rawData))
       .catch(async (err) => {
         if (aborted) return;
         await abortAllWriters();
@@ -639,7 +773,14 @@ export const attachReceiverStream = ({
       });
   };
 
+  if (attachDirectOnMessage && dataChannel) {
+    dataChannel.onmessage = (event) => {
+      handleMessage(event.data);
+    };
+  }
+
   return {
+    handleMessage,
     abort: abortAllWriters,
   };
 };
