@@ -29,10 +29,20 @@ const fileMetaSchema = new mongoose.Schema(
 
 const transferLogSchema = new mongoose.Schema(
   {
-    sessionId: {
+    batchId: {
       type: String,
       required: true,
       unique: true,
+      index: true,
+    },
+    parentSessionId: {
+      type: String,
+      required: true,
+      index: true,
+    },
+    sessionId: {
+      type: String,
+      required: true,
       index: true,
     },
     sender: {
@@ -44,20 +54,6 @@ const transferLogSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       default: null,
-    },
-    batchSender: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'User',
-      default: null,
-    },
-    roomTokenHash: {
-      type: String,
-      required: true,
-      select: false,
-    },
-    isLocked: {
-      type: Boolean,
-      default: false,
     },
     files: {
       type: [fileMetaSchema],

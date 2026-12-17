@@ -9,8 +9,8 @@ A production-ready MERN + WebRTC web application for **end-to-end encrypted, pee
 - **Zero Server Payload Buffering:** Strict separation between Control Plane (MERN + Socket.IO) and Data Plane (WebRTC `RTCDataChannel`). File bytes never touch Node.js or MongoDB.
 - **Encrypted Auth Payloads (`RSA-OAEP`):** Login and registration credentials are encrypted in the browser against the server's ephemeral 2048-bit `RSA-OAEP` (`SHA-256`) public key (`/api/auth/public-key`) before transmission, hiding plaintext credentials in browser DevTools Network logs.
 - **Strict 3rd-Party Room Isolation & Anti-Tampering:** Each transfer session generates a 32-byte `roomAccessToken` stored as a `SHA-256` digest (`roomTokenHash`) and passed solely inside the `#key=...&token=...` URL fragment. Joining locks the room permanently (`isLocked: true`) to the two authenticated peers and binds every Socket.IO signaling event to both `socket.user.id` and `socket.id`.
-- **Indexed Pipelined Chunking & Backpressure Control:** Streams files via `File.slice()` in SCTP-safe `240 KB` (`245,760`-byte) chunks framed with `[4-byte Big-Endian packetIndex | 12-byte IV | ciphertext]`, 2-chunk lookahead pipelining, `waitForChannelOpen` synchronization, `4 MB` `bufferedAmountLowThreshold`, and a `16 MB` max buffer cap so multi-GB transfers remain fast, strictly ordered, and memory-safe.
-- **Mid-Transfer Cancel, Leave Room & Bidirectional Transfers:** Both sender and receiver can cancel at any time (`CANCELLED` state, discarding partial disk writes), cleanly exit via unified `closeAndLeaveRoom()` (redirecting receivers straight to `/dashboard`), or exchange new file batches (including `Ctrl+V` clipboard paste) back and forth inside the same locked room.
+- **Indexed Sequential Chunking & Hard Backpressure Control:** Streams files via `File.slice()` in SCTP-safe `64 KB` (`65,536`-byte) chunks framed with `[4-byte Big-Endian packetIndex | 12-byte IV | ciphertext]`, `waitForChannelOpen` synchronization, `1 MB` `bufferedAmountLowThreshold`, and a hard `4 MB` high-water buffer loop (`bufferedamountlow` + 25ms fallback poll) so multi-GB transfers never overflow the WebRTC send queue.
+- **Per-Batch Room Isolation, Mid-Transfer Cancel & Unified Room View:** Separates locked 2-peer `Room` records from per-batch `TransferLog` records (`batchId`, `parentSessionId`), supports peer-targeted multi-batch / bidirectional transfers (`POST /api/transfers/:sessionId/batch`), auto-ACKs verified multi-file batches cleanly, and gives both sender (`/room/:sessionId`) and receiver (`/receive/:sessionId`) a unified **Inside Room** view with `Back to Workspace` and `Close / Leave Room`.
 - **Minimalist Monochrome Black & White UI:** Pure `#000000` canvas, `#0A0A0A` / `#111111` matte carbon cards (`1px solid #262626`), `#FFFFFF` primary controls, custom monochrome geometric SVG brand mark (`favicon.svg`), 5-stage progress stepper, Elapsed/ETA metrics, and live session telemetry.
 - **Direct-to-Disk Streaming & Integrity Verification:** Uses `window.showSaveFilePicker` / `window.showDirectoryPicker` (with Blob fallback) and incremental full-file `SHA-256` verification before logging final `COMPLETED` receipt acknowledgment in MongoDB.
 
@@ -24,7 +24,7 @@ flowchart LR
         S_AUTH["RSA-OAEP Auth Payload Encryption"]
         S_UI["React UI + TransferContext + QR Generator"]
         S_CRYPTO["Web Crypto AES-256-GCM + SHA-256"]
-        S_CHUNK["240 KB Indexed Pipelined Chunker (SCTP-Safe)"]
+        S_CHUNK["64 KB Indexed Sequential Chunker (4 MB / 1 MB Backpressure)"]
         S_RTC["Bidirectional RTCDataChannel"]
         S_UI --> S_CRYPTO --> S_CHUNK --> S_RTC
     end
@@ -80,6 +80,7 @@ Drift_Drop/
 │   ├── utils/
 │   │   └── payloadCrypto.js
 │   ├── models/
+│   │   ├── Room.js
 │   │   ├── User.js
 │   │   └── TransferLog.js
 │   ├── controllers/
@@ -123,6 +124,7 @@ Drift_Drop/
         │   └── webrtc.js
         ├── components/
         │   ├── Navbar.jsx
+        │   ├── RoomHeaderCard.jsx
         │   ├── FileDropzone.jsx
         │   ├── QrShareModal.jsx
         │   ├── QrScanner.jsx
@@ -131,6 +133,7 @@ Drift_Drop/
         └── pages/
             ├── AuthPage.jsx
             ├── DashboardPage.jsx
+            ├── RoomPage.jsx
             └── ReceivePage.jsx
 ```
 

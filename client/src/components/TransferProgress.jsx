@@ -34,9 +34,17 @@ const TransferProgress = ({
 }) => {
   const bytesTransferred = progress?.bytesTransferred || 0;
   const totalBytes = progress?.totalBytes || 0;
+  const allFilesVerified =
+    Array.isArray(verificationResults) &&
+    verificationResults.length > 0 &&
+    verificationResults.every((r) => r.verified);
 
   let percentNumber = 0;
-  if (status === 'COMPLETED' || stage === 'completed') {
+  if (
+    status === 'COMPLETED' ||
+    stage === 'completed' ||
+    (allFilesVerified && direction === 'incoming')
+  ) {
     percentNumber = 100;
   } else if (totalBytes > 0) {
     percentNumber = Math.min(99.9, (bytesTransferred / totalBytes) * 100);
@@ -229,6 +237,13 @@ const TransferProgress = ({
               <span>{ackBusy ? 'Logging…' : 'Acknowledge Receipt'}</span>
             </button>
           )}
+        </div>
+      )}
+
+      {direction === 'outgoing' && !acknowledged && stage === 'completed' && (
+        <div className="alert-info" style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+          <ShieldCheck size={16} />
+          <span>All packets sent. Awaiting peer receipt acknowledgment…</span>
         </div>
       )}
 

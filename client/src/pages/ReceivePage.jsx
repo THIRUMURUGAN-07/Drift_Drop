@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Lock, LogOut, Send, XCircle } from 'lucide-react';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Lock, Send, XCircle } from 'lucide-react';
 import { useTransfer } from '../context/TransferContext.jsx';
+import RoomHeaderCard from '../components/RoomHeaderCard.jsx';
 import AcceptPrompt from '../components/AcceptPrompt.jsx';
 import TransferProgress from '../components/TransferProgress.jsx';
 import FileDropzone from '../components/FileDropzone.jsx';
@@ -13,7 +14,10 @@ const ReceivePage = () => {
 
   const {
     sessionId: activeSessionId,
+    roomRole,
     batchDirection,
+    peerUsername,
+    peerStatus,
     transfer,
     stage,
     status,
@@ -57,7 +61,6 @@ const ReceivePage = () => {
     }
   }, [sessionId, keyFromHash, tokenFromHash, joinRoomAsReceiver]);
 
-  // Redirect receiver back to /dashboard automatically if the peer closes/ends the room
   useEffect(() => {
     if (roomClosedNotice) {
       navigate('/dashboard', { replace: true });
@@ -92,7 +95,7 @@ const ReceivePage = () => {
 
   const canSendBack =
     activeSessionId === sessionId &&
-    (connectionState === 'connected' || transfer?.isLocked) &&
+    (Boolean(peerUsername) || connectionState === 'connected' || transfer?.isLocked) &&
     !incomingBatchPending &&
     !isStreamingBusy &&
     stage !== 'declined';
@@ -108,20 +111,14 @@ const ReceivePage = () => {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', maxWidth: '800px', margin: '0 auto' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-        {/* Back to Workspace navigates without cancelling or disconnecting the active transfer */}
-        <Link to="/dashboard" className="btn-secondary" style={{ textDecoration: 'none' }}>
-          <ArrowLeft size={15} />
-          <span>Back to Workspace</span>
-        </Link>
-
-        {/* Leave Room terminates the session cleanly and redirects to /dashboard */}
-        <button type="button" className="btn-danger" onClick={handleLeaveRoom}>
-          <LogOut size={15} />
-          <span>Leave Room</span>
-        </button>
-      </div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', maxWidth: '840px', margin: '0 auto' }}>
+      <RoomHeaderCard
+        sessionId={sessionId}
+        roomRole={roomRole || 'receiver'}
+        peerUsername={peerUsername}
+        peerStatus={peerStatus}
+        onLeaveOrClose={handleLeaveRoom}
+      />
 
       {error && <div className="alert-error">{error}</div>}
 
@@ -155,7 +152,6 @@ const ReceivePage = () => {
           />
         )}
 
-      {/* Bidirectional same-room sender panel for receiver */}
       {canSendBack && (
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
           <div className="section-header" style={{ marginBottom: 0 }}>

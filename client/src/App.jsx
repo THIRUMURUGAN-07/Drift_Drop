@@ -5,6 +5,7 @@ import Navbar from './components/Navbar.jsx';
 import AuthPage from './pages/AuthPage.jsx';
 import DashboardPage from './pages/DashboardPage.jsx';
 import ReceivePage from './pages/ReceivePage.jsx';
+import RoomPage from './pages/RoomPage.jsx';
 
 const ProtectedRoute = ({ children }) => {
   const { user, loading } = useAuth();
@@ -66,6 +67,14 @@ const App = () => {
                   element={
                     <ProtectedRoute>
                       <DashboardPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/room/:sessionId"
+                  element={
+                    <ProtectedRoute>
+                      <RoomPage />
                     </ProtectedRoute>
                   }
                 />

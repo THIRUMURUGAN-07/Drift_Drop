@@ -40,10 +40,12 @@ export const TransferProvider = ({ children }) => {
   const [history, setHistory] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
 
-  // Active room & bidirectional transfer state
+  // Active room & current batch state
   const [sessionId, setSessionId] = useState(null);
-  const [roomRole, setRoomRole] = useState(null); // 'sender' | 'receiver' (room creator vs joiner)
+  const [batchId, setBatchId] = useState(null);
+  const [roomRole, setRoomRole] = useState(null); // 'sender' (host) | 'receiver' (guest)
   const [batchDirection, setBatchDirection] = useState(null); // 'outgoing' | 'incoming'
+  const [peerUsername, setPeerUsername] = useState('');
   const [shareUrl, setShareUrl] = useState('');
   const [showQrModal, setShowQrModal] = useState(false);
   const [transfer, setTransfer] = useState(null);
@@ -62,6 +64,7 @@ export const TransferProvider = ({ children }) => {
   const [incomingBatchPending, setIncomingBatchPending] = useState(false);
   const [hasDecryptionKey, setHasDecryptionKey] = useState(false);
   const [watchdogAlert, setWatchdogAlert] = useState('');
+  const [roomClosedNotice, setRoomClosedNotice] = useState('');
   const [error, setError] = useState('');
   const [logs, setLogs] = useState([]);
 
@@ -71,12 +74,12 @@ export const TransferProvider = ({ children }) => {
   const aesKeyRef = useRef(null);
   const activePayloadRef = useRef(null);
   const pendingIncomingRef = useRef(null);
+  const activeBatchRef = useRef(null);
   const lastByteTimestampRef = useRef(0);
   const lastBytesValueRef = useRef(0);
   const sessionIdRef = useRef(null);
   const roomRoleRef = useRef(null);
   const intentionallyLeftRef = useRef(null);
-  const [roomClosedNotice, setRoomClosedNotice] = useState('');
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
@@ -115,15 +118,20 @@ export const TransferProvider = ({ children }) => {
     fetchHistory();
   }, [fetchHistory]);
 
-  // Keep Transfer Logs updated in real time via personal user room
+  // Keep Transfer Logs updated in real time via personal user room, keyed by batchId
   useEffect(() => {
     if (!token) return undefined;
     const socket = getSocket(token);
 
     const onTransferLogUpdated = ({ transfer: updatedTransfer }) => {
-      if (!updatedTransfer?.sessionId) return;
+      if (!updatedTransfer) return;
+      const itemKey = updatedTransfer.batchId || updatedTransfer.sessionId;
+      if (!itemKey) return;
+
       setHistory((prev) => {
-        const idx = prev.findIndex((item) => item.sessionId === updatedTransfer.sessionId);
+        const idx = prev.findIndex(
+          (item) => (item.batchId || item.sessionId) === itemKey
+        );
         if (idx === -1) {
           return [updatedTransfer, ...prev].slice(0, 30);
         }
@@ -190,24 +198,101 @@ export const TransferProvider = ({ children }) => {
     }
   }, [stopActiveStreams]);
 
-  // Logout cleanup
   useEffect(() => {
     if (!token) {
       destroyPeerConnection();
+      activeBatchRef.current = null;
       setSessionId(null);
+      setBatchId(null);
       setRoomRole(null);
       setBatchDirection(null);
+      setPeerUsername('');
       setStage('idle');
       setTransfer(null);
       setHistory([]);
     }
   }, [token, destroyPeerConnection]);
 
+  const acknowledgeBatchReceipt = useCallback(
+    async (targetBatchId, isVerified) => {
+      const activeSessId = sessionIdRef.current;
+      const batch = activeBatchRef.current;
+
+      // Strict guard: only the receiver of the current batch may ever emit ACK
+      if (
+        !activeSessId ||
+        !targetBatchId ||
+        !batch ||
+        batch.role !== 'receiver' ||
+        String(batch.senderId) === String(user?.id) ||
+        batch.batchId !== targetBatchId
+      ) {
+        return;
+      }
+
+      setAckBusy(true);
+      const socket = getSocket(token);
+      const targetStatus = isVerified ? 'COMPLETED' : 'FAILED';
+      let settled = false;
+
+      const fallbackTimer = setTimeout(async () => {
+        if (settled) return;
+        try {
+          const { data } = await api.patch(`/transfers/batch/${targetBatchId}/status`, {
+            status: targetStatus,
+          });
+          setStatus(data.transfer?.status || targetStatus);
+          setAcknowledged(true);
+          appendLog('Receipt acknowledged via secure fallback', 'accent');
+          fetchHistory();
+        } catch (err) {
+          setError(err.response?.data?.message || 'Failed to log receipt acknowledgment');
+        } finally {
+          setAckBusy(false);
+        }
+      }, 3000);
+
+      socket.emit(
+        'transfer-acknowledged',
+        { sessionId: activeSessId, batchId: targetBatchId, verified: isVerified },
+        async (ackRes) => {
+          settled = true;
+          clearTimeout(fallbackTimer);
+          if (ackRes?.ok) {
+            setStatus(ackRes.status || targetStatus);
+            setAcknowledged(true);
+            setAckBusy(false);
+            appendLog('Receipt verified and acknowledged', 'accent');
+            fetchHistory();
+          } else {
+            try {
+              const { data } = await api.patch(`/transfers/batch/${targetBatchId}/status`, {
+                status: targetStatus,
+              });
+              setStatus(data.transfer?.status || targetStatus);
+              setAcknowledged(true);
+              fetchHistory();
+            } catch (err) {
+              setError(
+                err.response?.data?.message || ackRes?.message || 'Failed to acknowledge receipt'
+              );
+            } finally {
+              setAckBusy(false);
+            }
+          }
+        }
+      );
+    },
+    [token, user?.id, appendLog, fetchHistory]
+  );
+
   const attachIncomingDataChannel = useCallback(
     (channel) => {
       const pending = pendingIncomingRef.current;
+      const batch = activeBatchRef.current;
       const expectedFiles = pending?.expectedFiles || transfer?.files || [];
       const preopenedWriters = pending?.preopenedWriters || new Map();
+      const currentBatchId = pending?.batchId || batch?.batchId;
 
       if (!aesKeyRef.current || expectedFiles.length === 0) {
         return;
@@ -218,14 +303,16 @@ export const TransferProvider = ({ children }) => {
       setAllVerified(false);
       setAcknowledged(false);
       setStage('streaming');
+      setStatus('IN_PROGRESS');
       setWatchdogAlert('');
       lastByteTimestampRef.current = Date.now();
       lastBytesValueRef.current = 0;
-      appendLog('Encrypted peer tunnel open — streaming packets', 'accent');
+      appendLog('Encrypted peer tunnel open — receiving packets', 'accent');
 
       const controller = attachReceiverStream({
         dataChannel: channel,
         aesKey: aesKeyRef.current,
+        batchId: currentBatchId,
         expectedFiles,
         preopenedWriters,
         onProgress: (metrics) => {
@@ -236,7 +323,14 @@ export const TransferProvider = ({ children }) => {
           }
           setProgress(metrics);
         },
-        onComplete: ({ verificationResults: results, allVerified: verified }) => {
+        onComplete: ({ batchId: doneBatchId, verificationResults: results, allVerified: verified }) => {
+          const totalBytes = expectedFiles.reduce((sum, f) => sum + f.fileSize, 0);
+          setProgress((prev) => ({
+            ...(prev || {}),
+            batchId: doneBatchId,
+            bytesTransferred: totalBytes,
+            totalBytes,
+          }));
           setVerificationResults(results);
           setAllVerified(verified);
           setStage('completed');
@@ -247,8 +341,21 @@ export const TransferProvider = ({ children }) => {
               : 'File integrity mismatch detected',
             verified ? 'accent' : 'error'
           );
+
           if (!verified) {
             setError('File integrity verification mismatch detected on received payload.');
+            return;
+          }
+
+          // Automatically emit ACK strictly when receiver verifies all files for current batch
+          const currentBatch = activeBatchRef.current;
+          if (
+            currentBatch &&
+            currentBatch.role === 'receiver' &&
+            String(currentBatch.senderId) !== String(user?.id) &&
+            currentBatch.batchId === doneBatchId
+          ) {
+            acknowledgeBatchReceipt(doneBatchId, true);
           }
         },
         onCancel: (reason) => {
@@ -265,6 +372,7 @@ export const TransferProvider = ({ children }) => {
           if (sessionIdRef.current && token) {
             getSocket(token).emit('transfer-failed', {
               sessionId: sessionIdRef.current,
+              batchId: currentBatchId,
               reason: err.message,
             });
           }
@@ -273,7 +381,7 @@ export const TransferProvider = ({ children }) => {
 
       receiverStreamRef.current = controller;
     },
-    [transfer, token, appendLog]
+    [transfer, token, user?.id, appendLog, acknowledgeBatchReceipt]
   );
 
   const runOutgoingStream = useCallback(
@@ -284,16 +392,20 @@ export const TransferProvider = ({ children }) => {
       const abortController = new AbortController();
       abortControllerRef.current = abortController;
 
+      const totalBytes = payload.fileEntries.reduce((sum, entry) => sum + entry.file.size, 0);
+
       setStage('streaming');
+      setStatus('IN_PROGRESS');
       setWatchdogAlert('');
       lastByteTimestampRef.current = Date.now();
       lastBytesValueRef.current = 0;
-      appendLog('Encrypted peer tunnel open — streaming outgoing batch', 'accent');
+      appendLog('Encrypted peer tunnel open — streaming packets', 'accent');
 
       try {
         const result = await sendFilesOverChannel({
           dataChannel: channel,
           peerConnection: peerManagerRef.current?.pc,
+          batchId: payload.batchId,
           fileEntries: payload.fileEntries,
           aesKey: payload.aesKey,
           signal: abortController.signal,
@@ -308,8 +420,15 @@ export const TransferProvider = ({ children }) => {
         });
 
         if (!result?.aborted && !abortController.signal.aborted) {
-          setPeerStatus('Batch sent — awaiting peer acknowledgment');
-          appendLog('All outgoing packets transmitted — awaiting peer receipt ACK', 'info');
+          setProgress((prev) => ({
+            ...(prev || {}),
+            batchId: payload.batchId,
+            bytesTransferred: totalBytes,
+            totalBytes,
+          }));
+          setStage('completed');
+          setPeerStatus('Stream complete — awaiting peer receipt ACK');
+          appendLog('All packets transmitted — awaiting peer receipt ACK', 'info');
         }
       } catch (err) {
         if (!abortController.signal.aborted) {
@@ -319,6 +438,7 @@ export const TransferProvider = ({ children }) => {
           appendLog(`Transmission failed: ${err.message}`, 'error');
           socket.emit('transfer-failed', {
             sessionId: sessionIdRef.current,
+            batchId: payload.batchId,
             reason: err.message,
           });
         }
@@ -352,6 +472,7 @@ export const TransferProvider = ({ children }) => {
           appendLog(err.message, 'error');
           socket.emit('transfer-failed', {
             sessionId: activeSessionId,
+            batchId: activeBatchRef.current?.batchId,
             reason: err.message,
           });
         },
@@ -374,25 +495,31 @@ export const TransferProvider = ({ children }) => {
     const socket = getSocket(token);
 
     const onPeerJoined = ({ peer }) => {
-      setPeerStatus(`@${peer?.username || 'peer'} joined locked room`);
-      appendLog(`Peer @${peer?.username || 'peer'} verified room token and joined`, 'accent');
+      const name = peer?.username || 'peer';
+      setPeerUsername(name);
+      setPeerStatus(`Connected with @${name}`);
+      appendLog(`Peer @${name} verified room token and joined`, 'accent');
       setStage((prev) => (prev === 'waiting_peer' ? 'awaiting_approval' : prev));
     };
 
-    const onTransferAccepted = async ({ receiver }) => {
-      setPeerStatus(`Accepted by @${receiver?.username || 'peer'}`);
+    const onTransferAccepted = async ({ batchId: acceptedBatchId, receiver, receiverUsername }) => {
+      const payload = activePayloadRef.current;
+      const batch = activeBatchRef.current;
+
+      // Ignore if this peer is not the outgoing sender of this batch
+      if (!payload || !batch || batch.role !== 'sender') return;
+      if (acceptedBatchId && payload.batchId && acceptedBatchId !== payload.batchId) return;
+
+      const peerName = receiverUsername || receiver?.username || 'peer';
+      setPeerUsername(peerName);
+      setPeerStatus(`@${peerName} accepted batch`);
       setStatus('IN_PROGRESS');
+      setStage('connecting_tunnel');
       setShowQrModal(false);
       setWatchdogAlert('');
-      appendLog(`Peer @${receiver?.username || 'peer'} accepted batch`, 'accent');
+      appendLog(`@${peerName} accepted batch — establishing tunnel`, 'accent');
 
-      const payload = activePayloadRef.current;
-      if (!payload) return;
-
-      setBatchDirection('outgoing');
-      setStage('connecting_tunnel');
-
-      const manager = ensurePeerManager(sessionId, roomRole || 'sender');
+      const manager = ensurePeerManager(sessionId, roomRoleRef.current || 'sender');
 
       try {
         let channel;
@@ -435,34 +562,65 @@ export const TransferProvider = ({ children }) => {
       fetchHistory();
     };
 
-    const onNewBatchOffer = ({ files, totalSize, from }) => {
+    const onNewBatchOffer = ({
+      batchId: incomingBatchId,
+      senderId,
+      senderUsername,
+      files,
+      totalSize,
+      from,
+    }) => {
+      const fromUser = senderUsername || from?.username || 'peer';
+      const fromId = senderId || from?.id;
+
+      activeBatchRef.current = {
+        batchId: incomingBatchId,
+        role: 'receiver',
+        senderId: fromId,
+        senderUsername: fromUser,
+        receiverId: user?.id,
+        receiverUsername: user?.username,
+        files,
+        totalBytes: totalSize,
+      };
+
       setError('');
+      setWatchdogAlert('');
+      setBatchId(incomingBatchId);
       setProgress(null);
       setVerificationResults([]);
       setAllVerified(false);
       setAcknowledged(false);
       setBatchDirection('incoming');
       setIncomingBatchPending(true);
-      setStatus('IN_PROGRESS');
+      setPeerUsername(fromUser);
+      setStatus('PENDING_ACCEPT');
       setStage('awaiting_approval');
       setTransfer((prev) => ({
         ...(prev || {}),
         sessionId,
-        sender: from,
+        batchId: incomingBatchId,
+        sender: { _id: fromId, username: fromUser },
         files,
         totalSize,
-        status: 'IN_PROGRESS',
+        status: 'PENDING_ACCEPT',
+        isLocked: true,
       }));
-      appendLog(`@${from?.username || 'peer'} offered ${files.length} file(s) in this room`, 'accent');
+      appendLog(`@${fromUser} offered ${files.length} file(s) in this room`, 'accent');
     };
 
-    const onTransferAcknowledged = ({ status: ackStatus, by }) => {
+    const onTransferAcknowledged = ({ batchId: ackBatchId, status: ackStatus, by, receiverUsername }) => {
+      const currentBatch = activeBatchRef.current;
+      if (ackBatchId && currentBatch?.batchId && ackBatchId !== currentBatch.batchId) {
+        return;
+      }
+      const peerName = receiverUsername || by?.username || 'peer';
       setStatus(ackStatus);
       setAcknowledged(true);
       setAckBusy(false);
       setStage('completed');
-      setPeerStatus(`Verified by @${by?.username || 'peer'}`);
-      appendLog(`Receipt acknowledged by @${by?.username || 'peer'}`, 'accent');
+      setPeerStatus(`Verified by @${peerName}`);
+      appendLog(`Receipt acknowledged by @${peerName}`, 'accent');
       fetchHistory();
     };
 
@@ -491,10 +649,13 @@ export const TransferProvider = ({ children }) => {
       await destroyPeerConnection();
       activePayloadRef.current = null;
       pendingIncomingRef.current = null;
+      activeBatchRef.current = null;
       aesKeyRef.current = null;
       setSessionId(null);
+      setBatchId(null);
       setRoomRole(null);
       setBatchDirection(null);
+      setPeerUsername('');
       setShareUrl('');
       setShowQrModal(false);
       setTransfer(null);
@@ -533,7 +694,8 @@ export const TransferProvider = ({ children }) => {
   }, [
     sessionId,
     token,
-    roomRole,
+    user?.id,
+    user?.username,
     ensurePeerManager,
     runOutgoingStream,
     stopActiveStreams,
@@ -579,7 +741,7 @@ export const TransferProvider = ({ children }) => {
   };
 
   const createRoomSession = async (files) => {
-    if (!files || files.length === 0) return;
+    if (!files || files.length === 0) return null;
 
     intentionallyLeftRef.current = null;
     setRoomClosedNotice('');
@@ -591,6 +753,7 @@ export const TransferProvider = ({ children }) => {
     setAllVerified(false);
     setProgress(null);
     setConnectionState('');
+    setPeerUsername('');
     setLogs([]);
 
     try {
@@ -602,9 +765,22 @@ export const TransferProvider = ({ children }) => {
 
       const { data } = await api.post('/transfers', { files: metadataPayload });
       const createdSessionId = data.transfer.sessionId;
+      const createdBatchId = data.transfer.batchId;
       const roomAccessToken = data.roomAccessToken;
 
+      activeBatchRef.current = {
+        batchId: createdBatchId,
+        role: 'sender',
+        senderId: user?.id,
+        senderUsername: user?.username,
+        receiverId: null,
+        receiverUsername: null,
+        files: data.transfer.files,
+        totalBytes: data.transfer.totalSize,
+      };
+
       activePayloadRef.current = {
+        batchId: createdBatchId,
         fileEntries,
         aesKey,
         channelLabel: 'drift-drop-stream',
@@ -615,19 +791,22 @@ export const TransferProvider = ({ children }) => {
 
       const generatedUrl = `${window.location.origin}/receive/${createdSessionId}#key=${exportedKey}&token=${roomAccessToken}`;
       setSessionId(createdSessionId);
+      setBatchId(createdBatchId);
       setRoomRole('sender');
       setBatchDirection('outgoing');
       setTransfer(data.transfer);
       setShareUrl(generatedUrl);
       setStatus('PENDING_ACCEPT');
       setStage('waiting_peer');
-      setPeerStatus('Waiting for receiver…');
+      setPeerStatus('Waiting for peer to join…');
       setShowQrModal(true);
       appendLog('Created locked room and encrypted share link', 'accent');
       fetchHistory();
+      return createdSessionId;
     } catch (err) {
       setHashingState(null);
       setError(err.response?.data?.message || err.message || 'Failed to prepare transfer session');
+      return null;
     }
   };
 
@@ -635,7 +814,6 @@ export const TransferProvider = ({ children }) => {
     async (targetSessionId, keyFromHash, tokenFromHash) => {
       if (!targetSessionId || !token) return;
 
-      // Do not auto-rejoin a room the user just exited or while already bound to it
       if (intentionallyLeftRef.current === targetSessionId) {
         return;
       }
@@ -661,6 +839,20 @@ export const TransferProvider = ({ children }) => {
           headers: tokenFromHash ? { 'X-Room-Token': tokenFromHash } : {},
         });
 
+        const hostUsername = data.transfer.host?.username || data.transfer.sender?.username || 'peer';
+        const targetBatchId = data.transfer.batchId;
+
+        activeBatchRef.current = {
+          batchId: targetBatchId,
+          role: 'receiver',
+          senderId: data.transfer.sender?._id || data.transfer.sender,
+          senderUsername: data.transfer.sender?.username || hostUsername,
+          receiverId: user?.id,
+          receiverUsername: user?.username,
+          files: data.transfer.files,
+          totalBytes: data.transfer.totalSize,
+        };
+
         const socket = getSocket(token);
         socket.emit(
           'join-room',
@@ -678,8 +870,10 @@ export const TransferProvider = ({ children }) => {
         );
 
         setSessionId(targetSessionId);
+        setBatchId(targetBatchId);
         setRoomRole('receiver');
         setBatchDirection('incoming');
+        setPeerUsername(hostUsername);
         setTransfer(data.transfer);
         setStatus(data.transfer.status);
         setShareUrl('');
@@ -698,11 +892,8 @@ export const TransferProvider = ({ children }) => {
           setAcknowledged(false);
           setStage('awaiting_approval');
           setIncomingBatchPending(true);
-          setPeerStatus(`Connected to @${data.transfer.sender?.username || 'peer'}`);
-          appendLog(
-            `Joined room hosted by @${data.transfer.sender?.username || 'peer'}`,
-            'accent'
-          );
+          setPeerStatus(`Connected with @${hostUsername}`);
+          appendLog(`You joined room hosted by @${hostUsername}`, 'accent');
         }
       } catch (err) {
         setError(err.response?.data?.message || 'Unable to access transfer session');
@@ -711,12 +902,13 @@ export const TransferProvider = ({ children }) => {
         setLoadingSession(false);
       }
     },
-    [token, destroyPeerConnection, appendLog]
+    [token, user?.id, user?.username, destroyPeerConnection, appendLog]
   );
 
   const acceptIncomingTransfer = async () => {
     if (!transfer || !aesKeyRef.current || !sessionId) return;
 
+    const currentBatchId = transfer.batchId || activeBatchRef.current?.batchId || batchId;
     setError('');
     setAcceptBusy(true);
 
@@ -734,21 +926,24 @@ export const TransferProvider = ({ children }) => {
       }
 
       pendingIncomingRef.current = {
+        batchId: currentBatchId,
         expectedFiles: transfer.files,
         preopenedWriters,
       };
 
-      const manager = ensurePeerManager(sessionId, roomRole || 'receiver');
+      const manager = ensurePeerManager(sessionId, roomRoleRef.current || 'receiver');
       const socket = getSocket(token);
 
       setIncomingBatchPending(false);
       setStatus('IN_PROGRESS');
       setStage(manager.isConnected() ? 'streaming' : 'connecting_tunnel');
-      appendLog('Accepted incoming batch — opening secure tunnel', 'accent');
+      appendLog('You accepted batch — opening secure tunnel', 'accent');
 
-      socket.emit('accept-transfer', { sessionId }, async (ackRes) => {
-        if (ackRes && !ackRes.ok) {
-          await api.patch(`/transfers/${sessionId}/status`, { status: 'IN_PROGRESS' }).catch(() => {});
+      socket.emit('accept-transfer', { sessionId, batchId: currentBatchId }, async (ackRes) => {
+        if (ackRes && !ackRes.ok && currentBatchId) {
+          await api
+            .patch(`/transfers/batch/${currentBatchId}/status`, { status: 'IN_PROGRESS' })
+            .catch(() => {});
         }
       });
     } catch (err) {
@@ -760,14 +955,17 @@ export const TransferProvider = ({ children }) => {
 
   const declineIncomingTransfer = async () => {
     if (!sessionId) return;
+    const currentBatchId = transfer?.batchId || activeBatchRef.current?.batchId || batchId;
     const socket = getSocket(token);
 
     socket.emit(
       'reject-transfer',
-      { sessionId, reason: 'Declined by receiver' },
+      { sessionId, batchId: currentBatchId, reason: 'Declined by receiver' },
       async (ackRes) => {
-        if (!ackRes?.ok) {
-          await api.patch(`/transfers/${sessionId}/status`, { status: 'REJECTED' }).catch(() => {});
+        if (!ackRes?.ok && currentBatchId) {
+          await api
+            .patch(`/transfers/batch/${currentBatchId}/status`, { status: 'REJECTED' })
+            .catch(() => {});
         }
       }
     );
@@ -775,20 +973,23 @@ export const TransferProvider = ({ children }) => {
     setStatus('REJECTED');
     setStage('declined');
     setIncomingBatchPending(false);
-    appendLog('Declined incoming transfer', 'error');
+    appendLog('You declined incoming transfer', 'error');
   };
 
   const cancelActiveTransfer = async () => {
     if (!sessionId) return;
+    const currentBatchId = activeBatchRef.current?.batchId || batchId;
     await stopActiveStreams();
 
     const socket = getSocket(token);
     socket.emit(
       'cancel-transfer',
-      { sessionId, reason: `Cancelled by @${user?.username || 'peer'}` },
+      { sessionId, batchId: currentBatchId, reason: `Cancelled by @${user?.username || 'peer'}` },
       async (ackRes) => {
-        if (!ackRes?.ok) {
-          await api.patch(`/transfers/${sessionId}/status`, { status: 'CANCELLED' }).catch(() => {});
+        if (!ackRes?.ok && currentBatchId) {
+          await api
+            .patch(`/transfers/batch/${currentBatchId}/status`, { status: 'CANCELLED' })
+            .catch(() => {});
         }
       }
     );
@@ -798,62 +999,18 @@ export const TransferProvider = ({ children }) => {
     setIncomingBatchPending(false);
     setWatchdogAlert('');
     setPeerStatus('Room open — ready for new batch');
-    appendLog('Transfer cancelled — room stays active for a fresh batch', 'error');
+    appendLog('You cancelled transfer — room stays active for a fresh batch', 'error');
     fetchHistory();
   };
 
-  const acknowledgeReceipt = async () => {
-    if (!sessionId) return;
-    setAckBusy(true);
-    const socket = getSocket(token);
-    const targetStatus = allVerified ? 'COMPLETED' : 'FAILED';
-    let settled = false;
-
-    const fallbackTimer = setTimeout(async () => {
-      if (settled) return;
-      try {
-        const { data } = await api.patch(`/transfers/${sessionId}/status`, {
-          status: targetStatus,
-        });
-        setStatus(data.transfer?.status || targetStatus);
-        setAcknowledged(true);
-        appendLog('Receipt acknowledged via secure fallback', 'accent');
-        fetchHistory();
-      } catch (err) {
-        setError(err.response?.data?.message || 'Failed to log receipt acknowledgment');
-      } finally {
-        setAckBusy(false);
-      }
-    }, 3000);
-
-    socket.emit('transfer-ack', { sessionId, verified: allVerified }, async (ackRes) => {
-      settled = true;
-      clearTimeout(fallbackTimer);
-      if (ackRes?.ok) {
-        setStatus(ackRes.status || targetStatus);
-        setAcknowledged(true);
-        setAckBusy(false);
-        fetchHistory();
-      } else {
-        try {
-          const { data } = await api.patch(`/transfers/${sessionId}/status`, {
-            status: targetStatus,
-          });
-          setStatus(data.transfer?.status || targetStatus);
-          setAcknowledged(true);
-          fetchHistory();
-        } catch (err) {
-          setError(err.response?.data?.message || ackRes?.message || 'Failed to acknowledge receipt');
-        } finally {
-          setAckBusy(false);
-        }
-      }
-    });
+  const acknowledgeReceipt = () => {
+    const currentBatchId = activeBatchRef.current?.batchId || batchId;
+    return acknowledgeBatchReceipt(currentBatchId, allVerified);
   };
 
   /**
    * Sends a new batch (forward or reverse direction) inside the existing locked room
-   * without requiring a new QR code scan.
+   * via POST /api/transfers/:sessionId/batch + new-batch-offer socket signaling.
    */
   const sendNewBatchInRoom = async (files) => {
     if (!sessionId || !aesKeyRef.current || !files || files.length === 0) return;
@@ -864,30 +1021,51 @@ export const TransferProvider = ({ children }) => {
     setVerificationResults([]);
     setAllVerified(false);
     setAcknowledged(false);
+    setIncomingBatchPending(false);
 
     try {
       const { fileEntries, metadataPayload } = await prepareFileEntries(files);
-      const batchId = `${Date.now()}`;
-      const channelLabel = `drift-batch-${batchId}`;
+
+      // Persist new TransferLog with its own batchId and parentSessionId
+      const { data } = await api.post(`/transfers/${sessionId}/batch`, {
+        files: metadataPayload,
+      });
+
+      const createdBatchId = data.transfer.batchId;
+      const channelLabel = `drift-batch-${createdBatchId}`;
+
+      activeBatchRef.current = {
+        batchId: createdBatchId,
+        role: 'sender',
+        senderId: user?.id,
+        senderUsername: user?.username,
+        receiverId: data.transfer.receiver?._id || data.transfer.receiver,
+        receiverUsername: data.transfer.receiver?.username || peerUsername,
+        files: data.transfer.files,
+        totalBytes: data.transfer.totalSize,
+      };
 
       activePayloadRef.current = {
+        batchId: createdBatchId,
         fileEntries,
         aesKey: aesKeyRef.current,
         channelLabel,
       };
 
+      setBatchId(createdBatchId);
       setBatchDirection('outgoing');
-      setStatus('IN_PROGRESS');
+      setTransfer(data.transfer);
+      setStatus('PENDING_ACCEPT');
       setStage('awaiting_approval');
-      setPeerStatus('Waiting for peer to accept new batch…');
-      appendLog(`Offered ${files.length} file(s) to peer in active room`, 'accent');
+      setPeerStatus(`Waiting for @${peerUsername || 'peer'} to accept new batch…`);
+      appendLog(`Offered ${files.length} file(s) to @${peerUsername || 'peer'} in active room`, 'accent');
 
       const socket = getSocket(token);
       socket.emit(
         'new-batch-offer',
         {
           sessionId,
-          batchId,
+          batchId: createdBatchId,
           channelLabel,
           files: metadataPayload,
         },
@@ -897,21 +1075,26 @@ export const TransferProvider = ({ children }) => {
           }
         }
       );
+      fetchHistory();
     } catch (err) {
       setHashingState(null);
-      setError(err.message || 'Failed to prepare new batch');
+      setError(err.response?.data?.message || err.message || 'Failed to prepare new batch');
     }
   };
 
   const closeAndLeaveRoom = async () => {
     const activeId = sessionIdRef.current;
+    const currentBatchId = activeBatchRef.current?.batchId || batchId;
     if (activeId) {
       intentionallyLeftRef.current = activeId;
     }
 
     if (activeId && token) {
       try {
-        getSocket(token).emit('leave-room', { sessionId: activeId });
+        getSocket(token).emit('leave-room', {
+          sessionId: activeId,
+          batchId: currentBatchId,
+        });
       } catch {
         // Proceed with local cleanup even if socket is disconnected
       }
@@ -920,10 +1103,13 @@ export const TransferProvider = ({ children }) => {
     await destroyPeerConnection();
     activePayloadRef.current = null;
     pendingIncomingRef.current = null;
+    activeBatchRef.current = null;
     aesKeyRef.current = null;
     setSessionId(null);
+    setBatchId(null);
     setRoomRole(null);
     setBatchDirection(null);
+    setPeerUsername('');
     setShareUrl('');
     setShowQrModal(false);
     setTransfer(null);
@@ -948,8 +1134,10 @@ export const TransferProvider = ({ children }) => {
         historyLoading,
         fetchHistory,
         sessionId,
+        batchId,
         roomRole,
         batchDirection,
+        peerUsername,
         shareUrl,
         showQrModal,
         setShowQrModal,

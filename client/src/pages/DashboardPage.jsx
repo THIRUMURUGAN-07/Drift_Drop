@@ -33,6 +33,7 @@ const DashboardPage = () => {
     sessionId,
     roomRole,
     batchDirection,
+    peerUsername,
     shareUrl,
     showQrModal,
     setShowQrModal,
@@ -81,14 +82,26 @@ const DashboardPage = () => {
   const handleStartOrSendBatch = async () => {
     if (selectedFiles.length === 0) return;
 
-    if (sessionId && (connectionState === 'connected' || transfer?.isLocked)) {
+    if (sessionId && (Boolean(peerUsername) || connectionState === 'connected' || transfer?.isLocked)) {
       await sendNewBatchInRoom(selectedFiles);
       setSelectedFiles([]);
       return;
     }
 
-    await createRoomSession(selectedFiles);
+    const createdId = await createRoomSession(selectedFiles);
     setSelectedFiles([]);
+    if (createdId) {
+      navigate(`/room/${createdId}`);
+    }
+  };
+
+  const openActiveRoomView = () => {
+    if (!sessionId) return;
+    if (roomRole === 'receiver') {
+      navigate(`/receive/${sessionId}`);
+    } else {
+      navigate(`/room/${sessionId}`);
+    }
   };
 
   const isStreamingBusy =
@@ -96,16 +109,16 @@ const DashboardPage = () => {
 
   const canSendInRoom =
     Boolean(sessionId) &&
-    (connectionState === 'connected' || transfer?.isLocked) &&
+    (Boolean(peerUsername) || connectionState === 'connected' || transfer?.isLocked) &&
     !isStreamingBusy &&
     !incomingBatchPending;
 
-  const pct =
-    status === 'COMPLETED'
-      ? 100
-      : progress?.totalBytes > 0
-        ? Math.min(99.9, (progress.bytesTransferred / progress.totalBytes) * 100).toFixed(1)
-        : '0.0';
+  let pct = '0.0';
+  if (status === 'COMPLETED' || stage === 'completed') {
+    pct = '100';
+  } else if (progress?.totalBytes > 0) {
+    pct = Math.min(99.9, (progress.bytesTransferred / progress.totalBytes) * 100).toFixed(1);
+  }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
@@ -123,32 +136,31 @@ const DashboardPage = () => {
         </div>
       )}
 
-      {/* Pinned Active Session Banner for persistent workspace navigation */}
+      {/* Pinned Active Room Banner for both Sender & Receiver */}
       {sessionId && (
         <div className="active-session-banner">
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap' }}>
             <span className="crypto-badge">
               <Radio size={13} />
-              ACTIVE ROOM · {sessionId.slice(0, 8)}…
+              Inside Room · {sessionId.slice(0, 8)}…
             </span>
             <span className="mono" style={{ fontSize: '0.82rem', color: '#A3A3A3' }}>
-              {peerStatus} · {status} ({pct}%)
+              {peerUsername ? `Connected with @${peerUsername}` : peerStatus} · {status} ({pct}%)
               {progress?.speedMBps ? ` · ${progress.speedMBps.toFixed(2)} MB/s` : ''}
             </span>
           </div>
 
           <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap' }}>
-            {roomRole === 'receiver' && (
-              <button
-                type="button"
-                className="btn-primary"
-                onClick={() => navigate(`/receive/${sessionId}${window.location.hash}`)}
-                style={{ padding: '0.45rem 0.85rem', fontSize: '0.8rem' }}
-              >
-                <span>Open Room View</span>
-                <ArrowRight size={14} />
-              </button>
-            )}
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={openActiveRoomView}
+              style={{ padding: '0.45rem 0.9rem', fontSize: '0.8rem' }}
+            >
+              <span>Open Room</span>
+              <ArrowRight size={14} />
+            </button>
+
             {(stage === 'streaming' || stage === 'connecting_tunnel') && (
               <button
                 type="button"
@@ -160,16 +172,28 @@ const DashboardPage = () => {
                 <span>Cancel</span>
               </button>
             )}
+
             <button
               type="button"
               className="btn-secondary"
               onClick={closeAndLeaveRoom}
               style={{ padding: '0.45rem 0.85rem', fontSize: '0.8rem' }}
             >
-              <span>Close Room</span>
+              <span>{roomRole === 'sender' ? 'Close Room' : 'Leave Room'}</span>
             </button>
           </div>
         </div>
+      )}
+
+      {/* Show incoming batch prompt immediately on Dashboard regardless of active tab */}
+      {incomingBatchPending && transfer && (
+        <AcceptPrompt
+          transfer={transfer}
+          hasDecryptionKey={hasDecryptionKey || Boolean(sessionId)}
+          onAccept={acceptIncomingTransfer}
+          onDecline={declineIncomingTransfer}
+          busy={acceptBusy}
+        />
       )}
 
       <div
@@ -215,20 +239,10 @@ const DashboardPage = () => {
       </div>
 
       <div className="two-pane-grid">
-        {/* Left Pane: Send / Active Room / Receive */}
+        {/* Left Pane */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
           {activeMode === 'send' ? (
             <>
-              {incomingBatchPending && transfer && (
-                <AcceptPrompt
-                  transfer={transfer}
-                  hasDecryptionKey={hasDecryptionKey || Boolean(sessionId)}
-                  onAccept={acceptIncomingTransfer}
-                  onDecline={declineIncomingTransfer}
-                  busy={acceptBusy}
-                />
-              )}
-
               {(!sessionId || canSendInRoom) && (
                 <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
                   <div className="section-header" style={{ marginBottom: 0 }}>
@@ -301,36 +315,6 @@ const DashboardPage = () => {
                 </div>
               )}
 
-              {!canSendInRoom && sessionId && !incomingBatchPending && (
-                <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-                  <div>
-                    <p style={{ fontWeight: 600, color: '#FFFFFF', fontSize: '0.94rem' }}>
-                      Active Room Session
-                    </p>
-                    <p style={{ fontSize: '0.82rem', color: '#737373' }}>{peerStatus}</p>
-                  </div>
-                  <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
-                    {shareUrl && (
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        onClick={() => setShowQrModal(true)}
-                      >
-                        <QrCode size={16} />
-                        <span>Show QR &amp; Share Link</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      onClick={closeAndLeaveRoom}
-                    >
-                      <span>Close Room</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-
               {error && sessionId && !canSendInRoom && <div className="alert-error">{error}</div>}
 
               {sessionId && !incomingBatchPending && (
@@ -357,7 +341,7 @@ const DashboardPage = () => {
           )}
         </div>
 
-        {/* Right Pane: Recent Transfer Audit Logs */}
+        {/* Right Pane: Transfer Audit Logs */}
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
           <div className="section-header" style={{ marginBottom: 0 }}>
             <div>
@@ -395,9 +379,7 @@ const DashboardPage = () => {
               {history.map((item) => {
                 const senderId = item.sender?._id || item.sender;
                 const isSender = String(senderId) === String(user?.id);
-                const peerUsername = isSender
-                  ? item.receiver?.username
-                  : item.sender?.username;
+                const peerName = isSender ? item.receiver?.username : item.sender?.username;
                 const statusClass =
                   item.status === 'COMPLETED'
                     ? 'completed'
@@ -408,7 +390,7 @@ const DashboardPage = () => {
                       : 'active';
 
                 return (
-                  <div key={item.sessionId} className="history-item">
+                  <div key={item.batchId || item.sessionId} className="history-item">
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
                       <span
                         className="mono"
@@ -422,7 +404,7 @@ const DashboardPage = () => {
                       >
                         {isSender ? <ArrowUpRight size={13} /> : <ArrowDownLeft size={13} />}
                         {isSender ? 'SENT' : 'RECEIVED'}
-                        {peerUsername ? ` ${isSender ? 'TO' : 'FROM'} @${peerUsername}` : ''}
+                        {peerName ? ` ${isSender ? 'TO' : 'FROM'} @${peerName}` : ''}
                         {' · '}
                         {item.files?.length || 0} {(item.files?.length || 0) === 1 ? 'FILE' : 'FILES'}
                       </span>

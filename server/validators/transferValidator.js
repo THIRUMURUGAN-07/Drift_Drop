@@ -9,7 +9,7 @@ export const ALLOWED_STATUSES = [
   'CANCELLED',
 ];
 
-export const createTransferValidator = [
+const filesArrayRules = [
   body('files')
     .isArray({ min: 1, max: 100 })
     .withMessage('files must be a non-empty array (max 100 files)'),
@@ -42,6 +42,15 @@ export const createTransferValidator = [
     .withMessage('File integrity digest must be a valid 64-character hexadecimal string'),
 ];
 
+export const createTransferValidator = [...filesArrayRules];
+
+export const createBatchValidator = [
+  param('sessionId')
+    .isUUID()
+    .withMessage('sessionId must be a valid UUID'),
+  ...filesArrayRules,
+];
+
 export const sessionIdParamValidator = [
   param('sessionId')
     .isUUID()
@@ -52,6 +61,23 @@ export const updateTransferStatusValidator = [
   param('sessionId')
     .isUUID()
     .withMessage('sessionId must be a valid UUID'),
+
+  body('batchId')
+    .optional()
+    .isUUID()
+    .withMessage('batchId must be a valid UUID'),
+
+  body('status')
+    .isString()
+    .withMessage('status must be a string')
+    .isIn(ALLOWED_STATUSES)
+    .withMessage(`status must be one of: ${ALLOWED_STATUSES.join(', ')}`),
+];
+
+export const updateBatchStatusValidator = [
+  param('batchId')
+    .isUUID()
+    .withMessage('batchId must be a valid UUID'),
 
   body('status')
     .isString()
