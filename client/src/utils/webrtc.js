@@ -56,6 +56,7 @@ export class PeerConnectionManager {
     onStateChange,
     onIceStateChange,
     onChannelStateChange,
+    onRouteDetected,
     onDiagnostic,
     onError,
   }) {
@@ -67,6 +68,7 @@ export class PeerConnectionManager {
     this.onStateChange = onStateChange;
     this.onIceStateChange = onIceStateChange;
     this.onChannelStateChange = onChannelStateChange;
+    this.onRouteDetected = onRouteDetected;
     this.onDiagnostic = onDiagnostic;
     this.onError = onError;
 
@@ -120,6 +122,9 @@ export class PeerConnectionManager {
       if (!this.pc || this.destroyed) return;
       const state = this.pc.connectionState;
       this.handshakeState.connectionState = state;
+      if (state === 'connected') {
+        this.detectConnectionRoute().catch(() => {});
+      }
       if (this.onStateChange) {
         this.onStateChange(state);
       }
@@ -176,6 +181,7 @@ export class PeerConnectionManager {
     channel.onopen = () => {
       if (this.destroyed) return;
       notifyChannelState('open');
+      this.detectConnectionRoute().catch(() => {});
       if (this.onDataChannel) {
         this.onDataChannel(channel, direction);
       }
@@ -341,6 +347,56 @@ export class PeerConnectionManager {
     if (!this.pc) return true;
     const state = this.pc.connectionState;
     return state === 'failed' || state === 'closed';
+  }
+
+  async detectConnectionRoute() {
+    if (!this.pc || this.destroyed || typeof this.pc.getStats !== 'function') {
+      return '';
+    }
+    try {
+      const stats = await this.pc.getStats();
+      let selectedPair = null;
+
+      for (const report of stats.values()) {
+        if (report.type === 'transport' && report.selectedCandidatePairId) {
+          selectedPair = stats.get(report.selectedCandidatePairId);
+          break;
+        }
+      }
+
+      if (!selectedPair) {
+        for (const report of stats.values()) {
+          if (
+            report.type === 'candidate-pair' &&
+            (report.selected || (report.nominated && report.state === 'succeeded'))
+          ) {
+            selectedPair = report;
+            break;
+          }
+        }
+      }
+
+      if (!selectedPair) return '';
+
+      const local = stats.get(selectedPair.localCandidateId);
+      const remote = stats.get(selectedPair.remoteCandidateId);
+      const localType = local?.candidateType || '';
+      const remoteType = remote?.candidateType || '';
+
+      let route = 'Direct Internet';
+      if (localType === 'relay' || remoteType === 'relay') {
+        route = 'Relayed';
+      } else if (localType === 'host' && remoteType === 'host') {
+        route = 'Direct LAN';
+      }
+
+      if (this.onRouteDetected) {
+        this.onRouteDetected(route);
+      }
+      return route;
+    } catch {
+      return '';
+    }
   }
 
   getHandshakeState() {

@@ -29,6 +29,7 @@ const RoomPage = () => {
     status,
     pausedBy,
     connectionState,
+    connectionRoute,
     hashingState,
     progress,
     verificationResults,
@@ -102,6 +103,7 @@ const RoomPage = () => {
         sessionId={sessionId}
         roomRole={roomRole || 'sender'}
         connectionMode={connectionMode}
+        connectionRoute={connectionRoute}
         roomCode={roomCode}
         safetyCode={safetyCode}
         peerUsername={peerUsername}
@@ -129,6 +131,7 @@ const RoomPage = () => {
           stage={stage}
           progress={progress}
           connectionState={connectionState}
+          connectionRoute={connectionRoute}
           status={status}
           pausedBy={pausedBy}
           verificationResults={verificationResults}

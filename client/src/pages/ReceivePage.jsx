@@ -25,6 +25,7 @@ const ReceivePage = () => {
     status,
     pausedBy,
     connectionState,
+    connectionRoute,
     hashingState,
     progress,
     verificationResults,
@@ -123,6 +124,7 @@ const ReceivePage = () => {
         sessionId={sessionId}
         roomRole={roomRole || 'receiver'}
         connectionMode={connectionMode}
+        connectionRoute={connectionRoute}
         safetyCode={safetyCode}
         peerUsername={peerUsername}
         peerStatus={peerStatus}
@@ -151,6 +153,7 @@ const ReceivePage = () => {
             stage={stage}
             progress={progress}
             connectionState={connectionState}
+            connectionRoute={connectionRoute}
             status={status}
             pausedBy={pausedBy}
             verificationResults={verificationResults}

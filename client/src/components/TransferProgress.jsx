@@ -25,6 +25,7 @@ const TransferProgress = ({
   stage,
   progress,
   connectionState,
+  connectionRoute,
   status,
   pausedBy,
   verificationResults,
@@ -96,6 +97,9 @@ const TransferProgress = ({
               <span className="status-pill mono">
                 TUNNEL: {connectionState.toUpperCase()}
               </span>
+            )}
+            {connectionRoute && (
+              <span className="status-pill">{connectionRoute}</span>
             )}
           </div>
           <h3 className="section-title" style={{ marginTop: '0.6rem' }}>

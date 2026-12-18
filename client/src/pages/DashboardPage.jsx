@@ -56,6 +56,7 @@ const DashboardPage = () => {
     status,
     pausedBy,
     connectionState,
+    connectionRoute,
     hashingState,
     progress,
     verificationResults,
@@ -360,6 +361,7 @@ const DashboardPage = () => {
                   stage={stage}
                   progress={progress}
                   connectionState={connectionState}
+                  connectionRoute={connectionRoute}
                   status={status}
                   pausedBy={pausedBy}
                   verificationResults={verificationResults}

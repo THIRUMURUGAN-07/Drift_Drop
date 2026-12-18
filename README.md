@@ -9,10 +9,10 @@ A production-ready MERN + WebRTC web application for **end-to-end encrypted, pee
 - **Zero Server Payload Buffering:** Strict separation between Control Plane (MERN + Socket.IO) and Data Plane (WebRTC `RTCDataChannel`). File bytes never touch Node.js or MongoDB.
 - **Encrypted Auth Payloads (`RSA-OAEP`):** Login and registration credentials are encrypted in the browser against the server's ephemeral 2048-bit `RSA-OAEP` (`SHA-256`) public key (`/api/auth/public-key`) before transmission, hiding plaintext credentials in browser DevTools Network logs.
 - **Strict 3rd-Party Room Isolation & Anti-Tampering:** Each transfer session generates a 32-byte `roomAccessToken` stored as a `SHA-256` digest (`roomTokenHash`) and passed solely inside the `#key=...&token=...` URL fragment. Joining locks the room permanently (`isLocked: true`) to the two authenticated peers and binds every Socket.IO signaling event to both `socket.user.id` and `socket.id`.
-- **Web Worker Accelerated Pipelined Streaming:** Offloads file chunking, incremental `SHA-256` integrity hashing, and `AES-256-GCM` encryption/decryption into a dedicated Web Worker (`transferWorker.js`) using zero-copy transferable `ArrayBuffer`s. Dynamically selects SCTP-safe packet sizes between `64 KB` and `128 KB` with a bounded 3-packet lookahead pipeline, `8 MB / 2 MB` backpressure, and `200 ms` throttled UI updates.
-- **Pause, Resume & Mid-Transfer Cancel:** Both sender and receiver can pause and resume active streams (`PAUSED` state synced via Socket.IO + DataChannel control frames), keeping `FileSystemWritableFileStream` and incremental hashers intact while freezing speed/ETA clocks and suspending the stall watchdog.
+- **Web Worker WASM-Accelerated Streaming & Batched Disk I/O:** Offloads file chunking, native-speed `hash-wasm` streaming `SHA-256` verification, 4 MB bulk sender disk reads, and `AES-256-GCM` encryption/decryption into a dedicated Web Worker (`transferWorker.js`) using zero-copy transferable `ArrayBuffer`s. Dynamically scales SCTP packet sizes up to ~254 KB when negotiated (64 KB fallback minimum) with an 8-packet lookahead pipeline, event-driven `12 MB / 4 MB` backpressure, 4 MB batched receiver disk writes, `250 ms` UI updates, and `pc.getStats()` connection route indicators (`Direct LAN`, `Direct Internet`, `Relayed`).
+- **Pause, Resume & Mid-Transfer Cancel:** Both sender and receiver can pause and resume active streams (`PAUSED` state synced via Socket.IO + DataChannel control frames), keeping `FileSystemWritableFileStream` and `hash-wasm` state intact while freezing speed/ETA clocks and suspending the stall watchdog.
 - **Short Room Codes & Online Friends Direct Share (`ECDH`):** Alongside QR links (`#key=...&token=...`), supports 8-character `XXXX-XXXX` expiring Room Codes (`POST /api/rooms/join-by-code`) and privacy-preserving Online Friends one-click invites (`FRIEND_DIRECT`), deriving the session `AES-GCM` key locally via ephemeral `ECDH` (`P-256`) with a matching 4-digit visual verification code.
-- **Room-Based Audit Logs & Email OTP Verification:** Stores one `RoomLog` summary per paired room (`totalBatches`, `totalFiles`, `totalBytes`, expandable batch history), and gates registration/login behind Nodemailer 6-digit email OTP verification (`isEmailVerified`).
+- **Room-Based Audit Logs & Google Sign-In:** Stores one `RoomLog` summary per paired room (`totalBatches`, `totalFiles`, `totalBytes`, expandable batch history), and provides instant verified onboarding via **Google Sign-In** (`@react-oauth/google` + `google-auth-library` with Helmet COOP `same-origin-allow-popups`) alongside `RSA-OAEP` encrypted email/password login.
 - **Minimalist Monochrome Black & White UI:** Pure `#000000` canvas, `#0A0A0A` / `#111111` matte carbon cards (`1px solid #262626`), `#FFFFFF` primary controls, custom monochrome geometric SVG brand mark (`favicon.svg`), 5-stage progress stepper, Elapsed/ETA metrics, and live session telemetry.
 - **Direct-to-Disk Streaming & Integrity Verification:** Uses `window.showSaveFilePicker` / `window.showDirectoryPicker` (with Blob fallback) and worker-offloaded incremental full-file `SHA-256` verification before logging completion in MongoDB.
 
@@ -59,10 +59,10 @@ flowchart LR
 
 | Layer | Technologies |
 | :--- | :--- |
-| **Frontend** | React 18, Vite, React Router v7, Axios, Socket.IO Client, Dedicated Web Worker, `qrcode.react`, `html5-qrcode`, `lucide-react` |
-| **Cryptography & Streaming** | Web Crypto API (`RSA-OAEP` auth payloads, `ECDH P-256`, `AES-256-GCM`, `SHA-256`), Incremental FIPS 180-4 SHA-256, File System Access API (`showSaveFilePicker`) |
-| **P2P Transport** | WebRTC (Persistent `RTCPeerConnection` + bidirectional `RTCDataChannel`, dynamic STUN + `coturn` TURN configuration) |
-| **Backend (Control Plane)** | Node.js, Express.js (MVC), Socket.IO, Mongoose 9, `nodemailer`, HS256 JWT (`jsonwebtoken`), `bcryptjs`, `express-validator`, `helmet`, `express-rate-limit` |
+| **Frontend** | React 18, Vite, React Router v7, Axios, Socket.IO Client, Dedicated Web Worker + `hash-wasm`, `@react-oauth/google`, `qrcode.react`, `html5-qrcode`, `lucide-react` |
+| **Cryptography & Streaming** | Web Crypto API (`RSA-OAEP` auth payloads, `ECDH P-256`, `AES-256-GCM`), WASM Streaming `SHA-256` (`hash-wasm`), 4 MB Batched File System Access API (`showSaveFilePicker`) |
+| **P2P Transport** | WebRTC (Persistent `RTCPeerConnection` + bidirectional `RTCDataChannel`, dynamic STUN + `coturn` TURN configuration, `getStats()` route telemetry) |
+| **Backend (Control Plane)** | Node.js, Express.js (MVC), Socket.IO, Mongoose 9, `google-auth-library`, HS256 JWT (`jsonwebtoken`), `bcryptjs`, `express-validator`, `helmet`, `express-rate-limit` |
 | **Database** | MongoDB |
 
 ---
@@ -80,7 +80,6 @@ Drift_Drop/
 │   ├── config/
 │   │   └── db.js
 │   ├── utils/
-│   │   ├── emailService.js
 │   │   ├── payloadCrypto.js
 │   │   ├── presenceStore.js
 │   │   ├── roomCode.js
@@ -164,22 +163,14 @@ MONGO_URI=mongodb://127.0.0.1:27017/drift_drop
 JWT_SECRET=replace_with_a_strong_random_secret_at_least_32_chars
 JWT_EXPIRES_IN=2h
 CLIENT_URL=http://localhost:5173
-# Option A (Recommended on Railway / Cloud hosts): HTTPS Email API
-BREVO_API_KEY=xkeysib-xxxxxxxxx
-# RESEND_API_KEY=re_xxxxxxxxx
-EMAIL_FROM=Drift Drop <your_verified_sender@gmail.com>
-# Option B: Direct SMTP
-# SMTP_HOST=smtp.gmail.com
-# SMTP_PORT=587
-# SMTP_SECURE=false
-# SMTP_USER=your_email@gmail.com
-# SMTP_PASS=your_16_char_app_password
+GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
 ```
 
 ### `client/.env` (copy from `client/.env.example`)
 ```env
 VITE_API_URL=http://localhost:5000/api
 VITE_SOCKET_URL=http://localhost:5000
+VITE_GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
 VITE_STUN_URL=stun:stun.l.google.com:19302
 VITE_TURN_URL=
 VITE_TURN_USER=
@@ -217,7 +208,8 @@ VITE_TURN_PASS=
 6. Health check endpoint: `GET http://localhost:5000/api/health`.
 
 ### Troubleshooting Notes
-- **OTP Verification Emails Not Arriving:** Ensure either `BREVO_API_KEY` / `RESEND_API_KEY` (recommended on Railway where SMTP ports may be restricted) or valid `SMTP_*` variables are set in your backend environment, and `EMAIL_FROM` matches a verified sender in your email provider dashboard (`Drift Drop <you@domain.com>`). Gmail `+subaddress` aliases (`user+peer1@gmail.com`) are preserved for testing two verified accounts from one inbox.
+- **Google Sign-In Popup Blocked / Origin Error:** Ensure `VITE_GOOGLE_CLIENT_ID` (frontend) and `GOOGLE_CLIENT_ID` (backend) match your Google Cloud Web OAuth Client ID, add your frontend origin (`http://localhost:5173` / production URL) to Authorized JavaScript Origins in Google Cloud Console, and verify Helmet sets `crossOriginOpenerPolicy: 'same-origin-allow-popups'`.
+- **Relayed vs Direct Speeds:** Check the route badge (`Direct LAN`, `Direct Internet`, or `Relayed`) inside the room header / progress card to see whether peers connected directly or traversed a TURN relay.
 - **File Integrity Verification Mismatch:** Ensure both peers are running the latest build so binary packets include the 4-byte `packetIndex` header and respect the peer's SCTP `maxMessageSize`.
 - **Camera QR Scanner / Web Crypto:** Camera scanning and `window.crypto.subtle` require `https://` in production (or `http://localhost` in local dev). Use the Room Code or encrypted share link paste box if testing without HTTPS on a LAN IP.
 

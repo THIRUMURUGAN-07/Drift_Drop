@@ -11,7 +11,6 @@ export const searchVerifiedUsers = async (req, res, next) => {
 
     const users = await User.find({
       _id: { $ne: req.user.id },
-      isEmailVerified: true,
       username: regex,
     })
       .select('_id username')
@@ -139,14 +138,14 @@ export const sendFriendRequest = async (req, res, next) => {
     }
 
     const query = recipientId
-      ? { _id: recipientId, isEmailVerified: true }
-      : { username: String(username).trim(), isEmailVerified: true };
+      ? { _id: recipientId }
+      : { username: String(username).trim() };
 
     const target = await User.findOne(query).select('_id username');
     if (!target) {
       return res.status(404).json({
         success: false,
-        message: 'Verified user not found',
+        message: 'User not found',
         errors: [],
       });
     }

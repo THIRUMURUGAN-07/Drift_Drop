@@ -1,6 +1,13 @@
-import { Sha256Hasher, bufferToHex } from '../utils/crypto.js';
+import { createSHA256 } from 'hash-wasm';
+
+const BULK_READ_SIZE = 4 * 1024 * 1024; // 4 MB disk read window per I/O cycle
 
 let senderAesKey = null;
+let cachedFile = null;
+let cachedBlockStart = 0;
+let cachedBlockEnd = 0;
+let cachedBlockBuffer = null;
+
 let receiverAesKey = null;
 let receiverHasher = null;
 let receiverExpectedIndex = 0;
@@ -16,24 +23,22 @@ const importAesKey = async (rawBytes, usages) => {
   );
 };
 
+const clearSenderCache = () => {
+  cachedFile = null;
+  cachedBlockStart = 0;
+  cachedBlockEnd = 0;
+  cachedBlockBuffer = null;
+};
+
 const hashFileInWorker = async (id, file) => {
-  const NATIVE_THRESHOLD = 32 * 1024 * 1024; // 32 MB
+  const hasher = await createSHA256();
+  hasher.init();
 
-  if (file.size <= NATIVE_THRESHOLD) {
-    const buffer = await file.arrayBuffer();
-    const hashBuffer = await self.crypto.subtle.digest('SHA-256', buffer);
-    self.postMessage({ id, type: 'HASH_PROGRESS', percent: 100 });
-    self.postMessage({ id, type: 'HASH_DONE', sha256Hash: bufferToHex(hashBuffer) });
-    return;
-  }
-
-  const SLICE_SIZE = 4 * 1024 * 1024; // 4 MB worker read slices
-  const hasher = new Sha256Hasher();
   let offset = 0;
   let lastProgress = -1;
 
   while (offset < file.size) {
-    const slice = file.slice(offset, offset + SLICE_SIZE);
+    const slice = file.slice(offset, offset + BULK_READ_SIZE);
     const buffer = await slice.arrayBuffer();
     hasher.update(new Uint8Array(buffer));
     offset += buffer.byteLength;
@@ -45,7 +50,7 @@ const hashFileInWorker = async (id, file) => {
     }
   }
 
-  self.postMessage({ id, type: 'HASH_DONE', sha256Hash: hasher.digestHex() });
+  self.postMessage({ id, type: 'HASH_DONE', sha256Hash: hasher.digest('hex') });
 };
 
 const encryptSliceInWorker = async ({ id, file, offset, length, packetIndex }) => {
@@ -53,15 +58,28 @@ const encryptSliceInWorker = async ({ id, file, offset, length, packetIndex }) =
     throw new Error('Sender encryption key not initialized in worker');
   }
 
-  const slice = file.slice(offset, offset + length);
-  const plainBuffer = await slice.arrayBuffer();
-  const plainByteLength = plainBuffer.byteLength;
+  // Read a 4 MB block once from disk and slice multiple encrypted packets out of RAM
+  if (
+    cachedFile !== file ||
+    !cachedBlockBuffer ||
+    offset < cachedBlockStart ||
+    offset + length > cachedBlockEnd
+  ) {
+    const blockEnd = Math.min(file.size, offset + BULK_READ_SIZE);
+    cachedBlockBuffer = await file.slice(offset, blockEnd).arrayBuffer();
+    cachedFile = file;
+    cachedBlockStart = offset;
+    cachedBlockEnd = blockEnd;
+  }
+
+  const localStart = offset - cachedBlockStart;
+  const plainView = new Uint8Array(cachedBlockBuffer, localStart, length);
 
   const iv = self.crypto.getRandomValues(new Uint8Array(12));
   const encryptedBuffer = await self.crypto.subtle.encrypt(
     { name: 'AES-GCM', iv },
     senderAesKey,
-    plainBuffer
+    plainView
   );
 
   const combined = new Uint8Array(16 + encryptedBuffer.byteLength);
@@ -71,7 +89,7 @@ const encryptSliceInWorker = async ({ id, file, offset, length, packetIndex }) =
 
   const outBuffer = combined.buffer;
   self.postMessage(
-    { id, type: 'ENCRYPT_DONE', packetIndex, plainByteLength, encryptedBuffer: outBuffer },
+    { id, type: 'ENCRYPT_DONE', packetIndex, plainByteLength: length, encryptedBuffer: outBuffer },
     [outBuffer]
   );
 };
@@ -123,6 +141,7 @@ self.onmessage = async (event) => {
     }
 
     if (type === 'INIT_SENDER') {
+      clearSenderCache();
       senderAesKey = await importAesKey(payload.rawAesKeyBytes, ['encrypt']);
       self.postMessage({ id, type: 'ACK' });
       return;
@@ -143,7 +162,8 @@ self.onmessage = async (event) => {
     }
 
     if (type === 'START_RECEIVER_FILE') {
-      receiverHasher = new Sha256Hasher();
+      receiverHasher = await createSHA256();
+      receiverHasher.init();
       receiverExpectedIndex = 0;
       receiverExpectedHash = String(payload.sha256Hash || '').toLowerCase();
       self.postMessage({ id, type: 'ACK' });
@@ -159,7 +179,7 @@ self.onmessage = async (event) => {
       if (!receiverHasher) {
         throw new Error('Receiver integrity state missing on file completion');
       }
-      const computedHash = receiverHasher.digestHex().toLowerCase();
+      const computedHash = receiverHasher.digest('hex').toLowerCase();
       const expectedHash = String(payload.sha256Hash || receiverExpectedHash || '').toLowerCase();
       const verified = computedHash === expectedHash;
       const packetCount = receiverExpectedIndex;
@@ -180,6 +200,7 @@ self.onmessage = async (event) => {
     }
 
     if (type === 'RESET_STATE') {
+      clearSenderCache();
       receiverHasher = null;
       receiverExpectedIndex = 0;
       receiverExpectedHash = '';

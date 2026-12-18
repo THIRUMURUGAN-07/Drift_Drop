@@ -24,6 +24,7 @@ const clientOrigin = process.env.CLIENT_URL || 'http://localhost:5173';
 // Security & CORS middlewares (Control plane only; no file buffers touch this server)
 app.use(
   helmet({
+    crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
     hsts: {
       maxAge: 31536000,
       includeSubDomains: true,
@@ -35,11 +36,21 @@ app.use(
     contentSecurityPolicy: {
       directives: {
         defaultSrc: ["'self'"],
-        scriptSrc: ["'self'"],
-        styleSrc: ["'self'", 'https://fonts.googleapis.com', "'unsafe-inline'"],
+        scriptSrc: ["'self'", 'https://accounts.google.com/gsi/client'],
+        styleSrc: ["'self'", 'https://fonts.googleapis.com', 'https://accounts.google.com/gsi/style', "'unsafe-inline'"],
         fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
-        imgSrc: ["'self'", 'data:', 'blob:'],
-        connectSrc: ["'self'", clientOrigin, 'ws:', 'wss:', 'stun:', 'turn:', 'turns:'],
+        imgSrc: ["'self'", 'data:', 'blob:', 'https://lh3.googleusercontent.com'],
+        frameSrc: ["'self'", 'https://accounts.google.com/gsi/'],
+        connectSrc: [
+          "'self'",
+          clientOrigin,
+          'https://accounts.google.com/gsi/',
+          'ws:',
+          'wss:',
+          'stun:',
+          'turn:',
+          'turns:',
+        ],
         frameAncestors: ["'none'"],
         objectSrc: ["'none'"],
         baseUri: ["'self'"],

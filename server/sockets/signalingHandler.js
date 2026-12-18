@@ -113,9 +113,6 @@ const registerSignalingHandler = (io) => {
       if (!user) {
         return next(new Error('Authentication error: user not found'));
       }
-      if (!user.isEmailVerified) {
-        return next(new Error('Authentication error: email verification required'));
-      }
 
       socket.user = {
         id: user._id.toString(),

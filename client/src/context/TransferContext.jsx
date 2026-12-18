@@ -73,6 +73,7 @@ export const TransferProvider = ({ children }) => {
   const [status, setStatus] = useState('PENDING_ACCEPT');
   const [pausedBy, setPausedBy] = useState(null);
   const [connectionState, setConnectionState] = useState('');
+  const [connectionRoute, setConnectionRoute] = useState('');
   const [hashingState, setHashingState] = useState(null);
   const [progress, setProgress] = useState(null);
   const [verificationResults, setVerificationResults] = useState([]);
@@ -590,6 +591,14 @@ export const TransferProvider = ({ children }) => {
         isHost: isHostFlag,
         onDiagnostic: (message, level) => {
           appendLog(message, level);
+        },
+        onRouteDetected: (route) => {
+          setConnectionRoute((prev) => {
+            if (route && route !== prev) {
+              appendLog(`Connection route: ${route}`, route === 'Relayed' ? 'info' : 'accent');
+            }
+            return route || prev;
+          });
         },
         onStateChange: (state) => {
           setConnectionState(state);
@@ -1182,6 +1191,7 @@ export const TransferProvider = ({ children }) => {
     setAllVerified(false);
     setProgress(null);
     setConnectionState('');
+    setConnectionRoute('');
     setSafetyCode('');
     setPeerUsername('');
     setLogs([]);
@@ -1396,6 +1406,7 @@ export const TransferProvider = ({ children }) => {
     setAllVerified(false);
     setProgress(null);
     setConnectionState('');
+    setConnectionRoute('');
     setSafetyCode('');
     setLogs([]);
 
@@ -1746,6 +1757,7 @@ export const TransferProvider = ({ children }) => {
     setStage('idle');
     setProgress(null);
     setConnectionState('');
+    setConnectionRoute('');
     setVerificationResults([]);
     setAllVerified(false);
     setAcknowledged(false);
@@ -1796,6 +1808,7 @@ export const TransferProvider = ({ children }) => {
         status,
         pausedBy,
         connectionState,
+        connectionRoute,
         hashingState,
         progress,
         verificationResults,

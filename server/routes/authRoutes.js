@@ -3,16 +3,14 @@ import rateLimit from 'express-rate-limit';
 import {
   getMe,
   getPublicKey,
+  googleAuth,
   login,
   register,
-  resendVerification,
-  verifyEmail,
 } from '../controllers/authController.js';
 import {
+  googleAuthValidator,
   loginValidator,
   registerValidator,
-  resendVerificationValidator,
-  verifyEmailValidator,
 } from '../validators/authValidator.js';
 import validateRequest, { sanitizeRequest } from '../middlewares/validateRequest.js';
 import decryptAuthPayload from '../middlewares/decryptAuthPayload.js';
@@ -22,24 +20,12 @@ const router = express.Router();
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 15,
+  max: 20,
   standardHeaders: true,
   legacyHeaders: false,
   message: {
     success: false,
     message: 'Too many authentication attempts. Please wait 15 minutes and try again.',
-    errors: [],
-  },
-});
-
-const otpLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 12,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    success: false,
-    message: 'Too many verification requests. Please wait 15 minutes and try again.',
     errors: [],
   },
 });
@@ -64,22 +50,12 @@ router.post(
   login
 );
 router.post(
-  '/verify-email',
-  otpLimiter,
-  decryptAuthPayload,
+  '/google',
+  authLimiter,
   sanitizeRequest,
-  verifyEmailValidator,
+  googleAuthValidator,
   validateRequest,
-  verifyEmail
-);
-router.post(
-  '/resend-verification',
-  otpLimiter,
-  decryptAuthPayload,
-  sanitizeRequest,
-  resendVerificationValidator,
-  validateRequest,
-  resendVerification
+  googleAuth
 );
 router.get('/me', protect, getMe);
 

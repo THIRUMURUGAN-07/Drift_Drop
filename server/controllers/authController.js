@@ -1,23 +1,16 @@
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
+import { OAuth2Client } from 'google-auth-library';
 import User from '../models/User.js';
 import { getPublicKeySpkiBase64 } from '../utils/payloadCrypto.js';
-import { sendVerificationOtpEmail } from '../utils/emailService.js';
 
-const OTP_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes
-const OTP_RESEND_COOLDOWN_MS = 60 * 1000; // 60 seconds
-const MAX_OTP_ATTEMPTS = 5;
-
-const hashOtp = (otp) => crypto.createHash('sha256').update(String(otp)).digest('hex');
-
-const safeHashEqual = (aHex, bHex) => {
-  if (typeof aHex !== 'string' || typeof bHex !== 'string' || aHex.length !== bHex.length) {
-    return false;
+const getGoogleClient = () => {
+  const clientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
+  if (!clientId) {
+    return null;
   }
-  return crypto.timingSafeEqual(Buffer.from(aHex, 'hex'), Buffer.from(bHex, 'hex'));
+  return new OAuth2Client(clientId);
 };
-
-const generateOtpCode = () => crypto.randomInt(100000, 1000000).toString();
 
 const signToken = (user) => {
   const secret = process.env.JWT_SECRET;
@@ -39,41 +32,56 @@ const signToken = (user) => {
   );
 };
 
-const issueFreshOtpForUser = async (user) => {
-  const otp = generateOtpCode();
-  const now = new Date();
+const sanitizeBaseUsername = (rawName, email) => {
+  const fallback = String(email || 'user').split('@')[0];
+  const candidate = String(rawName || fallback)
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '');
 
-  user.emailOtpHash = hashOtp(otp);
-  user.emailOtpExpiresAt = new Date(now.getTime() + OTP_EXPIRY_MS);
-  user.emailOtpAttempts = 0;
-  user.lastOtpSentAt = now;
-  await user.save();
-
-  const result = await sendVerificationOtpEmail({
-    to: user.email,
-    username: user.username,
-    otp,
-  });
-  return result;
+  let base = candidate || 'user';
+  if (base.length < 3) {
+    base = `${base}_user`.slice(0, 24);
+  }
+  return base.slice(0, 24);
 };
+
+const allocateUniqueUsername = async (preferred, email) => {
+  const base = sanitizeBaseUsername(preferred, email);
+  const exactExists = await User.findOne({ username: base }).select('_id');
+  if (!exactExists) {
+    return base;
+  }
+
+  for (let i = 0; i < 12; i += 1) {
+    const suffix = crypto.randomInt(100, 9999);
+    const candidate = `${base.slice(0, 25)}_${suffix}`.slice(0, 30);
+    const taken = await User.findOne({ username: candidate }).select('_id');
+    if (!taken) {
+      return candidate;
+    }
+  }
+  return `user_${crypto.randomBytes(4).toString('hex')}`;
+};
+
+const formatUserPayload = (user) => ({
+  id: user._id.toString(),
+  username: user.username,
+  email: user.email,
+  avatarUrl: user.avatarUrl || '',
+  authProvider: user.authProvider || 'local',
+  isEmailVerified: Boolean(user.isEmailVerified),
+});
 
 export const register = async (req, res, next) => {
   try {
     const { username, email, password } = req.body;
 
-    const existingEmail = await User.findOne({ email }).select('_id isEmailVerified');
+    const existingEmail = await User.findOne({ email }).select('_id');
     if (existingEmail) {
-      if (!existingEmail.isEmailVerified) {
-        return res.status(400).json({
-          success: false,
-          message:
-            'This email is already registered and awaiting verification. Switch to Sign In to enter or resend your verification code.',
-          errors: [{ field: 'email', message: 'Account pending email verification' }],
-        });
-      }
       return res.status(400).json({
         success: false,
-        message: 'An account with this email already exists',
+        message: 'An account with this email already exists. Sign in or continue with Google.',
         errors: [{ field: 'email', message: 'Email is already registered' }],
       });
     }
@@ -87,176 +95,21 @@ export const register = async (req, res, next) => {
       });
     }
 
-    const otp = generateOtpCode();
-    const now = new Date();
-
     const user = await User.create({
       username,
       email,
       password,
-      isEmailVerified: false,
-      emailOtpHash: hashOtp(otp),
-      emailOtpExpiresAt: new Date(now.getTime() + OTP_EXPIRY_MS),
-      emailOtpAttempts: 0,
-      lastOtpSentAt: now,
+      authProvider: 'local',
+      isEmailVerified: true,
     });
-
-    let deliveryResult;
-    try {
-      deliveryResult = await sendVerificationOtpEmail({
-        to: user.email,
-        username: user.username,
-        otp,
-      });
-    } catch (mailError) {
-      // Clean up newly created user if email delivery fails hard
-      await User.deleteOne({ _id: user._id }).catch(() => {});
-      return next(mailError);
-    }
-
-    const isDevFallback = Boolean(deliveryResult?.devFallback);
-
-    return res.status(201).json({
-      success: true,
-      requiresVerification: true,
-      email: user.email,
-      cooldownSeconds: 60,
-      deliveryMode: deliveryResult?.deliveryMode || 'smtp',
-      message: isDevFallback
-        ? 'Local dev mode: no SMTP or Email API key configured in server/.env. Check your backend terminal for the 6-digit code.'
-        : 'Verification code sent to your email. Enter the 6-digit code to activate your account.',
-    });
-  } catch (error) {
-    return next(error);
-  }
-};
-
-export const verifyEmail = async (req, res, next) => {
-  try {
-    const { email, otp } = req.body;
-
-    const user = await User.findOne({ email }).select(
-      '+emailOtpHash +emailOtpExpiresAt +emailOtpAttempts +lastOtpSentAt -__v'
-    );
-
-    if (!user) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid or expired verification request.',
-        errors: [],
-      });
-    }
-
-    if (user.isEmailVerified) {
-      return res.status(400).json({
-        success: false,
-        message: 'Email is already verified. Please sign in.',
-        errors: [],
-      });
-    }
-
-    if ((user.emailOtpAttempts || 0) >= MAX_OTP_ATTEMPTS) {
-      return res.status(429).json({
-        success: false,
-        message: 'Maximum verification attempts exceeded. Please request a new code.',
-        errors: [],
-      });
-    }
-
-    if (!user.emailOtpHash || !user.emailOtpExpiresAt || user.emailOtpExpiresAt < new Date()) {
-      return res.status(400).json({
-        success: false,
-        message: 'Verification code has expired. Please request a new code.',
-        errors: [],
-      });
-    }
-
-    const candidateHash = hashOtp(otp);
-    if (!safeHashEqual(candidateHash, user.emailOtpHash)) {
-      user.emailOtpAttempts = (user.emailOtpAttempts || 0) + 1;
-      await user.save();
-
-      const remaining = Math.max(0, MAX_OTP_ATTEMPTS - user.emailOtpAttempts);
-      return res.status(400).json({
-        success: false,
-        message:
-          remaining > 0
-            ? `Incorrect verification code. ${remaining} attempt(s) remaining.`
-            : 'Incorrect code. Maximum attempts reached — please resend a new code.',
-        errors: [],
-      });
-    }
-
-    user.isEmailVerified = true;
-    user.emailOtpHash = null;
-    user.emailOtpExpiresAt = null;
-    user.emailOtpAttempts = 0;
-    await user.save();
 
     const token = signToken(user);
 
-    return res.status(200).json({
+    return res.status(201).json({
       success: true,
-      message: 'Email verified and workspace unlocked',
+      message: 'Account created successfully',
       token,
-      user: {
-        id: user._id.toString(),
-        username: user.username,
-        email: user.email,
-        isEmailVerified: true,
-      },
-    });
-  } catch (error) {
-    return next(error);
-  }
-};
-
-export const resendVerification = async (req, res, next) => {
-  try {
-    const { email } = req.body;
-
-    const user = await User.findOne({ email }).select('+lastOtpSentAt -__v');
-    if (!user) {
-      return res.status(404).json({
-        success: false,
-        message: 'No account found with this email address.',
-        errors: [],
-      });
-    }
-
-    if (user.isEmailVerified) {
-      return res.status(400).json({
-        success: false,
-        message: 'This email is already verified. Please sign in.',
-        errors: [],
-      });
-    }
-
-    const nowMs = Date.now();
-    if (user.lastOtpSentAt) {
-      const elapsed = nowMs - new Date(user.lastOtpSentAt).getTime();
-      if (elapsed < OTP_RESEND_COOLDOWN_MS) {
-        const retryAfterSeconds = Math.ceil((OTP_RESEND_COOLDOWN_MS - elapsed) / 1000);
-        return res.status(429).json({
-          success: false,
-          retryAfterSeconds,
-          message: `Please wait ${retryAfterSeconds}s before requesting another verification code.`,
-          errors: [],
-        });
-      }
-    }
-
-    const deliveryResult = await issueFreshOtpForUser(user);
-    const isDevFallback = Boolean(deliveryResult?.devFallback);
-
-    return res.status(200).json({
-      success: true,
-      email: user.email,
-      cooldownSeconds: 60,
-      deliveryMode: deliveryResult?.deliveryMode || 'smtp',
-      message: isDevFallback
-        ? 'Local dev mode: no SMTP or Email API key configured in server/.env. Check your backend terminal for the 6-digit code.'
-        : 'A new 6-digit verification code has been sent to your email.',
+      user: formatUserPayload(user),
     });
   } catch (error) {
     return next(error);
@@ -267,13 +120,19 @@ export const login = async (req, res, next) => {
   try {
     const { email, password } = req.body;
 
-    const user = await User.findOne({ email }).select(
-      '+password +emailOtpExpiresAt +lastOtpSentAt -__v'
-    );
+    const user = await User.findOne({ email }).select('+password -__v');
     if (!user) {
       return res.status(401).json({
         success: false,
         message: 'Invalid email or password',
+        errors: [],
+      });
+    }
+
+    if (!user.password && user.authProvider === 'google') {
+      return res.status(400).json({
+        success: false,
+        message: 'This account uses Google Sign-In. Click Continue with Google above.',
         errors: [],
       });
     }
@@ -287,35 +146,13 @@ export const login = async (req, res, next) => {
       });
     }
 
+    // Automatically unblock any legacy pending-OTP accounts on valid password sign-in
     if (!user.isEmailVerified) {
-      const nowMs = Date.now();
-      const cooldownElapsed =
-        !user.lastOtpSentAt || nowMs - new Date(user.lastOtpSentAt).getTime() >= OTP_RESEND_COOLDOWN_MS;
-
-      let deliveryResult = null;
-      if (cooldownElapsed) {
-        deliveryResult = await issueFreshOtpForUser(user);
-      }
-
-      const afterMs = Date.now();
-      const cooldownSeconds =
-        user.lastOtpSentAt && afterMs - new Date(user.lastOtpSentAt).getTime() < OTP_RESEND_COOLDOWN_MS
-          ? Math.ceil((OTP_RESEND_COOLDOWN_MS - (afterMs - new Date(user.lastOtpSentAt).getTime())) / 1000)
-          : 0;
-
-      const isDevFallback = Boolean(deliveryResult?.devFallback);
-
-      return res.status(403).json({
-        success: false,
-        requiresVerification: true,
-        email: user.email,
-        cooldownSeconds,
-        deliveryMode: deliveryResult?.deliveryMode,
-        message: isDevFallback
-          ? 'Local dev mode: no SMTP/Email key in server/.env. Check backend terminal for the 6-digit code.'
-          : 'Please verify your email address with the 6-digit code before signing in.',
-        errors: [],
-      });
+      user.isEmailVerified = true;
+      user.emailOtpHash = null;
+      user.emailOtpExpiresAt = null;
+      user.emailOtpAttempts = 0;
+      await user.save();
     }
 
     const token = signToken(user);
@@ -324,12 +161,100 @@ export const login = async (req, res, next) => {
       success: true,
       message: 'Signed in successfully',
       token,
-      user: {
-        id: user._id.toString(),
-        username: user.username,
-        email: user.email,
-        isEmailVerified: true,
-      },
+      user: formatUserPayload(user),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const googleAuth = async (req, res, next) => {
+  try {
+    const client = getGoogleClient();
+    const audience = (process.env.GOOGLE_CLIENT_ID || '').trim();
+    if (!client || !audience) {
+      return res.status(503).json({
+        success: false,
+        message: 'Google Sign-In is not configured on the server yet.',
+        errors: [],
+      });
+    }
+
+    const { credential, username: requestedUsername } = req.body;
+
+    let ticket;
+    try {
+      ticket = await client.verifyIdToken({
+        idToken: credential,
+        audience,
+      });
+    } catch {
+      return res.status(401).json({
+        success: false,
+        message: 'Invalid or expired Google Sign-In token. Please try again.',
+        errors: [],
+      });
+    }
+
+    const payload = ticket.getPayload();
+    if (!payload || !payload.email || payload.email_verified !== true || !payload.sub) {
+      return res.status(401).json({
+        success: false,
+        message: 'Google account email must be verified to sign in.',
+        errors: [],
+      });
+    }
+
+    const googleId = payload.sub;
+    const normalizedEmail = payload.email.toLowerCase().trim();
+    const picture = payload.picture || '';
+
+    let user = await User.findOne({
+      $or: [{ googleId }, { email: normalizedEmail }],
+    }).select('+password -__v');
+
+    if (user) {
+      // Auto-unblock legacy unverified Brevo OTP accounts & link Google ID cleanly
+      user.googleId = googleId;
+      user.isEmailVerified = true;
+      user.emailOtpHash = null;
+      user.emailOtpExpiresAt = null;
+      user.emailOtpAttempts = 0;
+      if (picture) {
+        user.avatarUrl = picture;
+      }
+      user.authProvider = user.password ? 'both' : 'google';
+      await user.save();
+
+      const token = signToken(user);
+      return res.status(200).json({
+        success: true,
+        message: 'Signed in with Google',
+        token,
+        user: formatUserPayload(user),
+      });
+    }
+
+    const uniqueUsername = await allocateUniqueUsername(
+      requestedUsername || payload.name,
+      normalizedEmail
+    );
+
+    user = await User.create({
+      username: uniqueUsername,
+      email: normalizedEmail,
+      googleId,
+      authProvider: 'google',
+      avatarUrl: picture,
+      isEmailVerified: true,
+    });
+
+    const token = signToken(user);
+    return res.status(201).json({
+      success: true,
+      message: 'Google account linked and verified',
+      token,
+      user: formatUserPayload(user),
     });
   } catch (error) {
     return next(error);

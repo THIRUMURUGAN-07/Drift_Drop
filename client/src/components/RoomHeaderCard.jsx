@@ -11,6 +11,7 @@ const RoomHeaderCard = ({
   sessionId,
   roomRole,
   connectionMode,
+  connectionRoute,
   roomCode,
   safetyCode,
   peerUsername,
@@ -44,6 +45,9 @@ const RoomHeaderCard = ({
           </span>
           {connectionMode && (
             <span className="status-pill">{MODE_LABEL[connectionMode] || connectionMode}</span>
+          )}
+          {connectionRoute && (
+            <span className="status-pill active">{connectionRoute}</span>
           )}
           {safetyCode && (
             <span

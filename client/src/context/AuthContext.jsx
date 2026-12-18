@@ -48,32 +48,30 @@ export const AuthProvider = ({ children }) => {
     };
   }, [token]);
 
+  const persistSession = (data) => {
+    if (data?.token && data?.user) {
+      localStorage.setItem('drift_drop_token', data.token);
+      localStorage.setItem('drift_drop_user', JSON.stringify(data.user));
+      setToken(data.token);
+      setUser(data.user);
+    }
+    return data;
+  };
+
   const login = async (email, password) => {
     const { data } = await postEncryptedAuth('/auth/login', { email, password });
-    localStorage.setItem('drift_drop_token', data.token);
-    localStorage.setItem('drift_drop_user', JSON.stringify(data.user));
-    setToken(data.token);
-    setUser(data.user);
-    return data;
+    return persistSession(data);
   };
 
   const register = async (username, email, password) => {
     const { data } = await postEncryptedAuth('/auth/register', { username, email, password });
-    return data;
+    return persistSession(data);
   };
 
-  const verifyEmail = async (email, otp) => {
-    const { data } = await postEncryptedAuth('/auth/verify-email', { email, otp });
-    localStorage.setItem('drift_drop_token', data.token);
-    localStorage.setItem('drift_drop_user', JSON.stringify(data.user));
-    setToken(data.token);
-    setUser(data.user);
-    return data;
-  };
-
-  const resendVerification = async (email) => {
-    const { data } = await postEncryptedAuth('/auth/resend-verification', { email });
-    return data;
+  const googleLogin = async (credential, username) => {
+    const payload = username ? { credential, username } : { credential };
+    const { data } = await api.post('/auth/google', payload);
+    return persistSession(data);
   };
 
   const logout = () => {
@@ -103,8 +101,7 @@ export const AuthProvider = ({ children }) => {
         loading,
         login,
         register,
-        verifyEmail,
-        resendVerification,
+        googleLogin,
         logout,
       }}
     >

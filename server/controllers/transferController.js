@@ -309,8 +309,8 @@ export const createDirectFriendInvite = async (req, res, next) => {
       });
     }
 
-    const friendUser = await User.findById(friendId).select('_id username isEmailVerified');
-    if (!friendUser || !friendUser.isEmailVerified) {
+    const friendUser = await User.findById(friendId).select('_id username');
+    if (!friendUser) {
       return res.status(404).json({
         success: false,
         message: 'Friend account not found',

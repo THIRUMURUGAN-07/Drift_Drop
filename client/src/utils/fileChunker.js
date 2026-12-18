@@ -1,13 +1,14 @@
 import { TransferWorkerClient } from './workerClient.js';
 
-// Dynamic SCTP-safe chunk sizing clamped between 64 KB and 128 KB
+// Dynamic SCTP-safe chunk sizing up to ~254 KB when negotiated (64 KB fallback minimum)
 export const MIN_CHUNK_SIZE = 64 * 1024;
-export const MAX_CHUNK_SIZE = 128 * 1024;
-export const CHUNK_SIZE = MAX_CHUNK_SIZE;
-export const BUFFER_LOW_WATER_MARK = 2 * 1024 * 1024; // 2 MB resume threshold
-export const BUFFER_HIGH_WATER_MARK = 8 * 1024 * 1024; // 8 MB high-water cap
-const PIPELINE_PREFETCH_LIMIT = 3;
-const UI_PROGRESS_THROTTLE_MS = 200;
+export const MAX_SCTP_CAP = 256 * 1024; // 262144 bytes
+export const CHUNK_SIZE = MAX_SCTP_CAP - 2048;
+export const BUFFER_LOW_WATER_MARK = 4 * 1024 * 1024; // 4 MB resume threshold
+export const BUFFER_HIGH_WATER_MARK = 12 * 1024 * 1024; // 12 MB send queue ceiling
+const PIPELINE_PREFETCH_LIMIT = 8;
+const RECEIVER_WRITE_BATCH_BYTES = 4 * 1024 * 1024; // 4 MB batched disk writes
+const UI_PROGRESS_THROTTLE_MS = 250;
 
 export const sanitizeFileName = (rawName) => {
   const cleaned = String(rawName || 'received_file')
@@ -41,17 +42,19 @@ export const formatDuration = (seconds) => {
 };
 
 export const getEffectiveChunkSize = (peerConnection) => {
-  const maxMsg = peerConnection?.sctp?.maxMessageSize;
-  if (Number.isFinite(maxMsg) && maxMsg > MIN_CHUNK_SIZE + 1024) {
-    return Math.min(MAX_CHUNK_SIZE, Math.max(MIN_CHUNK_SIZE, Math.floor(maxMsg - 1024)));
+  const maxMsg = peerConnection?.sctp?.maxMessageSize || MIN_CHUNK_SIZE;
+  if (!Number.isFinite(maxMsg) || maxMsg <= 4096) {
+    return MIN_CHUNK_SIZE;
   }
-  return MIN_CHUNK_SIZE;
+  if (maxMsg <= MIN_CHUNK_SIZE) {
+    return Math.max(16 * 1024, Math.floor(maxMsg - 1024));
+  }
+  return Math.max(
+    MIN_CHUNK_SIZE,
+    Math.floor(Math.min(MAX_SCTP_CAP, maxMsg) - 2048)
+  );
 };
 
-/**
- * Synchronized Pause/Resume gate with accurate paused-time accounting so
- * elapsed time and speed metrics freeze cleanly while paused.
- */
 export const createPauseController = () => {
   let paused = false;
   let pausedStartedAt = 0;
@@ -280,7 +283,7 @@ const waitForBufferDrain = async (dataChannel, nextPacketBytes = 0, signal) => {
         resolve();
       };
 
-      const pollTimer = setTimeout(done, 25);
+      const pollTimer = setTimeout(done, 15);
       dataChannel.addEventListener('bufferedamountlow', done);
       dataChannel.addEventListener('close', done);
       dataChannel.addEventListener('error', done);
@@ -333,8 +336,10 @@ const sendBinaryPacketSafe = async (dataChannel, packetBuffer, signal, pauseCont
 };
 
 /**
- * Worker-accelerated sequential file streaming with a bounded 3-packet lookahead queue,
- * dynamic 64 KB–128 KB SCTP sizing, 8 MB / 2 MB backpressure, and synchronized Pause/Resume.
+ * High-speed Worker-accelerated sequential file streaming:
+ * - Dynamic SCTP packet sizing up to ~254 KB (64 KB minimum fallback)
+ * - 8-packet bounded worker lookahead ring with 4 MB bulk disk reads
+ * - Event-driven 12 MB / 4 MB backpressure with Pause/Resume gating
  */
 export const sendFilesOverChannel = async ({
   dataChannel: initialDataChannel,
@@ -492,7 +497,6 @@ export const sendFilesOverChannel = async ({
         const head = inFlightQueue.shift();
         const { plainByteLength, encryptedBuffer } = await head.promise;
 
-        // Immediately schedule the next slice while we wait for socket buffer space
         fillPrefetchQueue();
 
         if (signal?.aborted || dataChannel.readyState !== 'open') {
@@ -603,8 +607,8 @@ const triggerBlobDownload = (chunks, fileName, mimeType) => {
 };
 
 /**
- * Worker-offloaded decrypt + verify + disk stream receiver pipeline.
- * Keeps FileSystemWritableFileStream open and intact across Pause/Resume transitions.
+ * Worker-offloaded decrypt + WASM verify + 4 MB batched async disk writer pipeline.
+ * Decryption & network reception run concurrently with disk writes (zero per-packet disk stalls).
  */
 export const attachReceiverStream = ({
   dataChannel,
@@ -635,12 +639,40 @@ export const attachReceiverStream = ({
   let activeFile = null;
   let activeWriter = null;
   let activeFallbackChunks = null;
+  let stagedChunks = [];
+  let stagedBytes = 0;
+  let diskWriteQueue = Promise.resolve();
+  let diskWriteError = null;
   let lastStorageMode = 'blob-fallback';
   let aborted = false;
   const verificationResults = [];
 
   const workerClient = new TransferWorkerClient();
   let processingQueue = workerClient.initReceiver(aesKey);
+
+  const enqueueStagedDiskFlush = (targetWriter) => {
+    if (!targetWriter || stagedBytes === 0) return;
+    const chunksToWrite = stagedChunks;
+    const totalLength = stagedBytes;
+    stagedChunks = [];
+    stagedBytes = 0;
+
+    const merged = new Uint8Array(totalLength);
+    let offset = 0;
+    for (let i = 0; i < chunksToWrite.length; i += 1) {
+      merged.set(chunksToWrite[i], offset);
+      offset += chunksToWrite[i].byteLength;
+    }
+
+    diskWriteQueue = diskWriteQueue
+      .then(async () => {
+        if (aborted) return;
+        await targetWriter.write(merged);
+      })
+      .catch((err) => {
+        diskWriteError = err;
+      });
+  };
 
   const emitProgress = (fileName, fileIndex, storageMode, force = false) => {
     if (!onProgress) return;
@@ -673,6 +705,9 @@ export const attachReceiverStream = ({
 
   const abortAllWriters = async () => {
     aborted = true;
+    stagedChunks = [];
+    stagedBytes = 0;
+    await diskWriteQueue.catch(() => {});
     if (activeWriter) {
       await activeWriter.abort().catch(() => {});
       activeWriter = null;
@@ -724,6 +759,10 @@ export const attachReceiverStream = ({
           ...control,
           fileName: sanitizeFileName(control.fileName),
         };
+        stagedChunks = [];
+        stagedBytes = 0;
+        diskWriteError = null;
+        diskWriteQueue = Promise.resolve();
 
         await workerClient.startReceiverFile(activeFile.sha256Hash);
 
@@ -749,6 +788,15 @@ export const attachReceiverStream = ({
 
       if (control.type === 'FILE_END') {
         if (!activeFile) return;
+
+        // Flush remaining staged bytes (< 4 MB) and wait for background disk writes to settle
+        if (activeWriter) {
+          enqueueStagedDiskFlush(activeWriter);
+          await diskWriteQueue;
+          if (diskWriteError) {
+            throw diskWriteError;
+          }
+        }
 
         const expectedHash = String(control.sha256Hash || activeFile.sha256Hash || '').toLowerCase();
         const {
@@ -840,13 +888,22 @@ export const attachReceiverStream = ({
     const { plainBuffer } = await workerClient.decryptPacket(packetBuffer);
     if (aborted) return;
 
+    const plainView = new Uint8Array(plainBuffer);
+
     if (activeWriter) {
-      await activeWriter.write(plainBuffer);
+      if (diskWriteError) {
+        throw diskWriteError;
+      }
+      stagedChunks.push(plainView);
+      stagedBytes += plainView.byteLength;
+      if (stagedBytes >= RECEIVER_WRITE_BATCH_BYTES) {
+        enqueueStagedDiskFlush(activeWriter);
+      }
     } else if (activeFallbackChunks) {
-      activeFallbackChunks.push(new Uint8Array(plainBuffer));
+      activeFallbackChunks.push(plainView);
     }
 
-    bytesReceived += plainBuffer.byteLength;
+    bytesReceived += plainView.byteLength;
     chunksReceived += 1;
 
     emitProgress(

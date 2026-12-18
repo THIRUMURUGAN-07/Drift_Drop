@@ -21,13 +21,30 @@ const userSchema = new mongoose.Schema(
     },
     password: {
       type: String,
-      required: [true, 'Password is required'],
+      required: function passwordRequired() {
+        return this.authProvider !== 'google';
+      },
       minlength: [8, 'Password must be at least 8 characters'],
       select: false,
     },
+    googleId: {
+      type: String,
+      unique: true,
+      sparse: true,
+      default: undefined,
+    },
+    authProvider: {
+      type: String,
+      enum: ['local', 'google', 'both'],
+      default: 'local',
+    },
+    avatarUrl: {
+      type: String,
+      default: '',
+    },
     isEmailVerified: {
       type: Boolean,
-      default: false,
+      default: true,
     },
     emailOtpHash: {
       type: String,
@@ -56,7 +73,7 @@ const userSchema = new mongoose.Schema(
 );
 
 userSchema.pre('save', async function hashPassword() {
-  if (!this.isModified('password')) {
+  if (!this.password || !this.isModified('password')) {
     return;
   }
   const salt = await bcrypt.genSalt(10);
@@ -64,6 +81,9 @@ userSchema.pre('save', async function hashPassword() {
 });
 
 userSchema.methods.comparePassword = async function comparePassword(candidatePassword) {
+  if (!this.password) {
+    return false;
+  }
   return bcrypt.compare(candidatePassword, this.password);
 };
 
