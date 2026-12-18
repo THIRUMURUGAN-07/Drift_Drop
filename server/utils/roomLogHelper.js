@@ -27,6 +27,11 @@ export const emitRoomLogUpdated = async (io, roomId) => {
   return populated;
 };
 
+export const emitRoomLogDeleted = (io, userId, payload) => {
+  if (!io || !userId) return;
+  io.to(`user:${userId}`).emit('room-log-deleted', payload);
+};
+
 export const markRoomActive = async (io, { roomId, guestId, connectionMode }) => {
   const updates = {
     status: 'ACTIVE',
@@ -45,7 +50,19 @@ export const markRoomActive = async (io, { roomId, guestId, connectionMode }) =>
 
 export const recordRoomBatchOutcome = async (
   io,
-  { roomId, batchId, senderId, receiverId, fileCount, totalBytes, status }
+  {
+    roomId,
+    batchId,
+    senderId,
+    receiverId,
+    senderUsername = '',
+    receiverUsername = '',
+    fileCount,
+    totalBytes,
+    status,
+    files = [],
+    startedAt = null,
+  }
 ) => {
   if (!roomId || !batchId) return null;
 
@@ -77,6 +94,16 @@ export const recordRoomBatchOutcome = async (
     setUpdates.guest = receiverId;
   }
 
+  const mappedFiles = Array.isArray(files)
+    ? files.map((f) => ({
+        name: f.fileName || f.name || 'file',
+        size: Number(f.fileSize ?? f.size ?? 0),
+        mimeType: f.mimeType || 'application/octet-stream',
+        status,
+        verified: status === 'COMPLETED',
+      }))
+    : [];
+
   await RoomLog.findOneAndUpdate(
     { roomId, 'batches.batchId': { $ne: batchId } },
     {
@@ -85,10 +112,14 @@ export const recordRoomBatchOutcome = async (
           batchId,
           sender: senderId,
           receiver: receiverId || null,
-          fileCount: Number(fileCount || 0),
+          senderUsername: senderUsername || '',
+          receiverUsername: receiverUsername || '',
+          fileCount: Number(fileCount || mappedFiles.length || 0),
           totalBytes: Number(totalBytes || 0),
           status,
+          startedAt: startedAt ? new Date(startedAt) : new Date(),
           completedAt: new Date(),
+          files: mappedFiles,
         },
       },
       $inc: inc,

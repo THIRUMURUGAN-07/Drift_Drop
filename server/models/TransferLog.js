@@ -19,9 +19,13 @@ const fileMetaSchema = new mongoose.Schema(
     },
     sha256Hash: {
       type: String,
-      required: true,
+      required: false,
+      default: '',
       lowercase: true,
-      match: /^[a-f0-9]{64}$/,
+      validate: {
+        validator: (val) => !val || /^[a-f0-9]{64}$/.test(val),
+        message: 'sha256Hash must be empty or a 64-char hex string',
+      },
     },
   },
   { _id: false }

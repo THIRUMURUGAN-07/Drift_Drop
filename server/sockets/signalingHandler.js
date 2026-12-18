@@ -526,9 +526,13 @@ const registerSignalingHandler = (io) => {
           batchId: updated.batchId,
           senderId: updated.sender._id,
           receiverId: socket.user.id,
+          senderUsername: updated.sender?.username || '',
+          receiverUsername: socket.user.username,
           fileCount: updated.files?.length || 0,
           totalBytes: updated.totalSize || 0,
           status: 'REJECTED',
+          files: updated.files || [],
+          startedAt: updated.createdAt,
         });
 
         emitToPeerSocket(auth.targetSocketId, 'transfer-rejected', {
@@ -645,9 +649,19 @@ const registerSignalingHandler = (io) => {
             batchId: transfer.batchId,
             senderId: transfer.sender,
             receiverId: transfer.receiver,
+            senderUsername:
+              transfer.sender.toString() === auth.room.hostId
+                ? auth.room.hostUsername
+                : auth.room.guestUsername || '',
+            receiverUsername:
+              transfer.receiver?.toString() === auth.room.hostId
+                ? auth.room.hostUsername
+                : auth.room.guestUsername || '',
             fileCount: transfer.files?.length || 0,
             totalBytes: transfer.totalSize || 0,
             status: 'CANCELLED',
+            files: transfer.files || [],
+            startedAt: transfer.createdAt,
           });
         }
 
@@ -682,12 +696,15 @@ const registerSignalingHandler = (io) => {
           fileName: sanitizeFileName(f.fileName),
           fileSize: Number(f.fileSize),
           mimeType: String(f.mimeType || 'application/octet-stream').slice(0, 120),
-          sha256Hash: String(f.sha256Hash || '').toLowerCase(),
+          sha256Hash: f.sha256Hash ? String(f.sha256Hash).toLowerCase() : '',
         }));
 
         if (
           sanitizedFiles.some(
-            (f) => !Number.isFinite(f.fileSize) || f.fileSize <= 0 || !/^[a-f0-9]{64}$/.test(f.sha256Hash)
+            (f) =>
+              !Number.isFinite(f.fileSize) ||
+              f.fileSize <= 0 ||
+              (f.sha256Hash && !/^[a-f0-9]{64}$/.test(f.sha256Hash))
           )
         ) {
           emitSignalError('new-batch-offer', 'Invalid file integrity metadata', ack, 400);
@@ -893,9 +910,13 @@ const registerSignalingHandler = (io) => {
           batchId: updated.batchId,
           senderId: updated.sender._id,
           receiverId: socket.user.id,
+          senderUsername: updated.sender?.username || '',
+          receiverUsername: socket.user.username,
           fileCount: updated.files?.length || 0,
           totalBytes: updated.totalSize || 0,
           status: nextStatus,
+          files: updated.files || [],
+          startedAt: updated.createdAt,
         });
 
         emitToPeerSocket(auth.targetSocketId, 'transfer-acknowledged', {
@@ -966,9 +987,19 @@ const registerSignalingHandler = (io) => {
             batchId: transfer.batchId,
             senderId: transfer.sender,
             receiverId: transfer.receiver,
+            senderUsername:
+              transfer.sender.toString() === auth.room.hostId
+                ? auth.room.hostUsername
+                : auth.room.guestUsername || '',
+            receiverUsername:
+              transfer.receiver?.toString() === auth.room.hostId
+                ? auth.room.hostUsername
+                : auth.room.guestUsername || '',
             fileCount: transfer.files?.length || 0,
             totalBytes: transfer.totalSize || 0,
             status: 'FAILED',
+            files: transfer.files || [],
+            startedAt: transfer.createdAt,
           });
         }
 
@@ -1015,9 +1046,19 @@ const registerSignalingHandler = (io) => {
             batchId: transfer.batchId,
             senderId: transfer.sender,
             receiverId: transfer.receiver,
+            senderUsername:
+              transfer.sender.toString() === auth.room.hostId
+                ? auth.room.hostUsername
+                : auth.room.guestUsername || '',
+            receiverUsername:
+              transfer.receiver?.toString() === auth.room.hostId
+                ? auth.room.hostUsername
+                : auth.room.guestUsername || '',
             fileCount: transfer.files?.length || 0,
             totalBytes: transfer.totalSize || 0,
             status: 'CANCELLED',
+            files: transfer.files || [],
+            startedAt: transfer.createdAt,
           });
         }
 
@@ -1070,9 +1111,19 @@ const registerSignalingHandler = (io) => {
             batchId: transfer.batchId,
             senderId: transfer.sender,
             receiverId: transfer.receiver,
+            senderUsername:
+              room && transfer.sender.toString() === room.hostId
+                ? room.hostUsername
+                : room?.guestUsername || '',
+            receiverUsername:
+              room && transfer.receiver?.toString() === room.hostId
+                ? room.hostUsername
+                : room?.guestUsername || '',
             fileCount: transfer.files?.length || 0,
             totalBytes: transfer.totalSize || 0,
             status: 'FAILED',
+            files: transfer.files || [],
+            startedAt: transfer.createdAt,
           });
 
           emitToPeerSocket(targetSocketId, 'transfer-failed', {

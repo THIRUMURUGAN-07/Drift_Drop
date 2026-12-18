@@ -54,8 +54,12 @@ export class TransferWorkerClient {
     return this._call({ type: 'INIT_SENDER', rawAesKeyBytes }, [rawAesKeyBytes]);
   }
 
-  encryptSlice({ file, offset, length, packetIndex }) {
-    return this._call({ type: 'ENCRYPT_SLICE', file, offset, length, packetIndex });
+  startSenderFile({ file, chunkSize }) {
+    return this._call({ type: 'START_SENDER_FILE', file, chunkSize });
+  }
+
+  encryptBatch(count = 6) {
+    return this._call({ type: 'ENCRYPT_BATCH', count });
   }
 
   async initReceiver(aesKey) {
@@ -63,16 +67,26 @@ export class TransferWorkerClient {
     return this._call({ type: 'INIT_RECEIVER', rawAesKeyBytes }, [rawAesKeyBytes]);
   }
 
-  startReceiverFile(sha256Hash) {
-    return this._call({ type: 'START_RECEIVER_FILE', sha256Hash });
+  startReceiverFile({ sha256Hash = '', expectedBytes = null, expectedPackets = null } = {}) {
+    return this._call({
+      type: 'START_RECEIVER_FILE',
+      sha256Hash,
+      expectedBytes,
+      expectedPackets,
+    });
   }
 
-  decryptPacket(packetBuffer) {
-    return this._call({ type: 'DECRYPT_PACKET', packetBuffer }, [packetBuffer]);
+  decryptBatch(packetBuffers) {
+    return this._call({ type: 'DECRYPT_BATCH', packetBuffers }, packetBuffers);
   }
 
-  finalizeReceiverFile(sha256Hash) {
-    return this._call({ type: 'FINALIZE_RECEIVER_FILE', sha256Hash });
+  finalizeReceiverFile({ expectedHash = '', expectedBytes = null, expectedPackets = null } = {}) {
+    return this._call({
+      type: 'FINALIZE_RECEIVER_FILE',
+      expectedHash,
+      expectedBytes,
+      expectedPackets,
+    });
   }
 
   resetState() {

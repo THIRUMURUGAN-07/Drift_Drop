@@ -27,7 +27,6 @@ import {
   sanitizeFileName,
   sendFilesOverChannel,
 } from '../utils/fileChunker.js';
-import { hashFileWithWorker } from '../utils/workerClient.js';
 import { PeerConnectionManager } from '../utils/webrtc.js';
 
 const TransferContext = createContext(null);
@@ -189,6 +188,12 @@ export const TransferProvider = ({ children }) => {
       });
     };
 
+    const onRoomLogDeleted = ({ roomId, roomIds }) => {
+      const removed = new Set([roomId, ...(Array.isArray(roomIds) ? roomIds : [])].filter(Boolean));
+      if (removed.size === 0) return;
+      setHistory((prev) => prev.filter((item) => !removed.has(item.roomId)));
+    };
+
     const onFriendPresenceUpdated = ({ userId, isOnline }) => {
       setFriends((prev) => {
         const updated = prev.map((f) =>
@@ -217,6 +222,7 @@ export const TransferProvider = ({ children }) => {
     };
 
     socket.on('room-log-updated', onRoomLogUpdated);
+    socket.on('room-log-deleted', onRoomLogDeleted);
     socket.on('friend-presence-updated', onFriendPresenceUpdated);
     socket.on('friends-updated', onFriendsUpdated);
     socket.on('incoming-friend-invite', onIncomingFriendInvite);
@@ -224,6 +230,7 @@ export const TransferProvider = ({ children }) => {
 
     return () => {
       socket.off('room-log-updated', onRoomLogUpdated);
+      socket.off('room-log-deleted', onRoomLogDeleted);
       socket.off('friend-presence-updated', onFriendPresenceUpdated);
       socket.off('friends-updated', onFriendsUpdated);
       socket.off('incoming-friend-invite', onIncomingFriendInvite);
@@ -264,7 +271,7 @@ export const TransferProvider = ({ children }) => {
           clearInterval(interval);
           return;
         }
-        if (now - startedAt >= 20000) {
+        if (now - startedAt >= 30000) {
           const diag = formatHandshakeTimeoutError(
             peerManagerRef.current?.getHandshakeState()
           );
@@ -754,6 +761,7 @@ export const TransferProvider = ({ children }) => {
         const result = await sendFilesOverChannel({
           getChannel: () => peerManagerRef.current?.getLiveChannel() || dataChannelRef.current,
           getPeerConnection: () => peerManagerRef.current?.pc,
+          getPeerMaxMessageSize: () => peerManagerRef.current?.peerMaxMessageSize || null,
           batchId: payload.batchId,
           fileEntries: payload.fileEntries,
           aesKey: resolvedKey,
@@ -1148,6 +1156,7 @@ export const TransferProvider = ({ children }) => {
     appendLog,
   ]);
 
+  // Single-pass on-the-fly integrity hashing happens inside the worker during live streaming
   const prepareFileEntries = async (files) => {
     const fileEntries = [];
     const metadataPayload = [];
@@ -1155,33 +1164,44 @@ export const TransferProvider = ({ children }) => {
     for (let i = 0; i < files.length; i += 1) {
       const file = files[i];
       const safeName = sanitizeFileName(file.name);
-      setHashingState({
-        fileName: safeName,
-        index: i + 1,
-        total: files.length,
-        percent: 0,
-      });
-
-      const sha256Hash = await hashFileWithWorker(file, (pct) => {
-        setHashingState({
-          fileName: safeName,
-          index: i + 1,
-          total: files.length,
-          percent: pct,
-        });
-      });
-
-      fileEntries.push({ file, sha256Hash });
+      fileEntries.push({ file });
       metadataPayload.push({
         fileName: safeName,
         fileSize: file.size,
         mimeType: file.type || 'application/octet-stream',
-        sha256Hash,
       });
     }
 
     setHashingState(null);
     return { fileEntries, metadataPayload };
+  };
+
+  const deleteRoomLog = async (targetRoomId) => {
+    if (!targetRoomId) return { ok: false };
+    try {
+      await api.delete(`/rooms/logs/${targetRoomId}`);
+      setHistory((prev) => prev.filter((item) => item.roomId !== targetRoomId));
+      return { ok: true };
+    } catch (err) {
+      const msg = err.response?.data?.message || 'Failed to delete room log';
+      setError(msg);
+      return { ok: false, message: msg };
+    }
+  };
+
+  const clearClosedRoomLogs = async () => {
+    try {
+      const { data } = await api.delete('/rooms/logs/closed/clear');
+      const cleared = new Set(data?.clearedIds || []);
+      if (cleared.size > 0) {
+        setHistory((prev) => prev.filter((item) => !cleared.has(item.roomId)));
+      }
+      return { ok: true };
+    } catch (err) {
+      const msg = err.response?.data?.message || 'Failed to clear closed room logs';
+      setError(msg);
+      return { ok: false, message: msg };
+    }
   };
 
   const createRoomSession = async (files) => {
@@ -1787,6 +1807,8 @@ export const TransferProvider = ({ children }) => {
         history,
         historyLoading,
         fetchHistory,
+        deleteRoomLog,
+        clearClosedRoomLogs,
         friends,
         incomingRequests,
         outgoingRequests,

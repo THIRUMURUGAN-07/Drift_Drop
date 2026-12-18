@@ -7,6 +7,7 @@ import User from '../models/User.js';
 import Friendship, { buildPairKey } from '../models/Friendship.js';
 import { generateUniqueRoomCode, hashRoomCode, normalizeRoomCode } from '../utils/roomCode.js';
 import {
+  emitRoomLogDeleted,
   emitRoomLogUpdated,
   markRoomActive,
   markRoomClosed,
@@ -44,7 +45,7 @@ export const createTransferSession = async (req, res, next) => {
       fileName: sanitizeFileName(file.fileName),
       fileSize: Number(file.fileSize),
       mimeType: file.mimeType.trim(),
-      sha256Hash: file.sha256Hash.toLowerCase(),
+      sha256Hash: file.sha256Hash ? file.sha256Hash.toLowerCase() : '',
     }));
 
     const totalSize = normalizedFiles.reduce((acc, file) => acc + file.fileSize, 0);
@@ -167,7 +168,7 @@ export const createRoomBatch = async (req, res, next) => {
       fileName: sanitizeFileName(file.fileName),
       fileSize: Number(file.fileSize),
       mimeType: file.mimeType.trim(),
-      sha256Hash: file.sha256Hash.toLowerCase(),
+      sha256Hash: file.sha256Hash ? file.sha256Hash.toLowerCase() : '',
     }));
 
     const totalSize = normalizedFiles.reduce((acc, file) => acc + file.fileSize, 0);
@@ -470,6 +471,7 @@ export const getRoomLogs = async (req, res, next) => {
     const roomLogs = await populateRoomLog(
       RoomLog.find({
         $or: [{ host: req.user.id }, { guest: req.user.id }],
+        deletedBy: { $ne: req.user.id },
       })
         .sort({ lastActivityAt: -1 })
         .limit(30)
@@ -479,6 +481,103 @@ export const getRoomLogs = async (req, res, next) => {
       success: true,
       roomLogs,
       transfers: roomLogs,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const pruneIfAllDeleted = async (roomLog) => {
+  if (!roomLog) return;
+  const participants = [roomLog.host?.toString(), roomLog.guest?.toString()].filter(Boolean);
+  const deletedSet = new Set((roomLog.deletedBy || []).map((id) => id.toString()));
+  if (participants.length > 0 && participants.every((pId) => deletedSet.has(pId))) {
+    await RoomLog.deleteOne({ _id: roomLog._id });
+    await TransferLog.deleteMany({ parentSessionId: roomLog.roomId });
+  }
+};
+
+export const deleteRoomLog = async (req, res, next) => {
+  try {
+    const { sessionId } = req.params;
+    const roomLog = await RoomLog.findOne({ roomId: sessionId });
+
+    if (!roomLog) {
+      return res.status(404).json({
+        success: false,
+        message: 'Room log not found',
+        errors: [],
+      });
+    }
+
+    const hostId = roomLog.host?.toString();
+    const guestId = roomLog.guest?.toString() || null;
+
+    if (req.user.id !== hostId && req.user.id !== guestId) {
+      return res.status(403).json({
+        success: false,
+        message: '403 Unauthorized Room Access',
+        errors: [],
+      });
+    }
+
+    if (roomLog.status === 'WAITING' || roomLog.status === 'ACTIVE') {
+      return res.status(409).json({
+        success: false,
+        message: 'Close the active room before deleting its log',
+        errors: [],
+      });
+    }
+
+    const updated = await RoomLog.findOneAndUpdate(
+      { _id: roomLog._id },
+      { $addToSet: { deletedBy: req.user.id } },
+      { new: true }
+    );
+
+    await pruneIfAllDeleted(updated);
+
+    const io = req.app.get('io');
+    emitRoomLogDeleted(io, req.user.id, { roomId: sessionId });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Room log deleted',
+      roomId: sessionId,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const clearClosedRoomLogs = async (req, res, next) => {
+  try {
+    const closedLogs = await RoomLog.find({
+      $or: [{ host: req.user.id }, { guest: req.user.id }],
+      status: { $in: ['COMPLETED', 'CANCELLED', 'CLOSED'] },
+      deletedBy: { $ne: req.user.id },
+    });
+
+    const clearedIds = [];
+    for (const log of closedLogs) {
+      const updated = await RoomLog.findOneAndUpdate(
+        { _id: log._id },
+        { $addToSet: { deletedBy: req.user.id } },
+        { new: true }
+      );
+      clearedIds.push(log.roomId);
+      await pruneIfAllDeleted(updated);
+    }
+
+    const io = req.app.get('io');
+    if (clearedIds.length > 0) {
+      emitRoomLogDeleted(io, req.user.id, { roomIds: clearedIds });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Closed room logs cleared',
+      clearedIds,
     });
   } catch (error) {
     return next(error);
@@ -615,9 +714,13 @@ const applyBatchStatusUpdate = async (req, res, transfer, status) => {
       batchId: transfer.batchId,
       senderId: transfer.sender,
       receiverId: transfer.receiver,
+      senderUsername: populated?.sender?.username || '',
+      receiverUsername: populated?.receiver?.username || '',
       fileCount: transfer.files?.length || 0,
       totalBytes: transfer.totalSize || 0,
       status,
+      files: transfer.files || [],
+      startedAt: transfer.createdAt,
     });
   }
 

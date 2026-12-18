@@ -1,7 +1,9 @@
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import {
+  clearClosedRoomLogs,
   createDirectFriendInvite,
+  deleteRoomLog,
   getRoomLogs,
   joinRoomByCode,
   respondDirectFriendInvite,
@@ -10,6 +12,7 @@ import {
   directInviteValidator,
   joinByCodeValidator,
   respondDirectInviteValidator,
+  sessionIdParamValidator,
 } from '../validators/transferValidator.js';
 import validateRequest from '../middlewares/validateRequest.js';
 import { protect } from '../middlewares/authMiddleware.js';
@@ -33,6 +36,8 @@ const joinByCodeLimiter = rateLimit({
 });
 
 router.get('/logs', getRoomLogs);
+router.delete('/logs/closed/clear', clearClosedRoomLogs);
+router.delete('/logs/:sessionId', sessionIdParamValidator, validateRequest, deleteRoomLog);
 router.post('/join-by-code', joinByCodeLimiter, joinByCodeValidator, validateRequest, joinRoomByCode);
 router.post('/direct-invite', directInviteValidator, validateRequest, createDirectFriendInvite);
 router.post(

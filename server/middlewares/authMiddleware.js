@@ -34,6 +34,14 @@ export const protect = async (req, res, next) => {
       });
     }
 
+    if (!user.isEmailVerified) {
+      return res.status(403).json({
+        success: false,
+        message: 'Account email is not verified. Sign in with Google to verify your account.',
+        errors: [],
+      });
+    }
+
     req.user = {
       id: user._id.toString(),
       username: user.username,

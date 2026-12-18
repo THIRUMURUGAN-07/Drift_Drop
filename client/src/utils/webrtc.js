@@ -78,6 +78,7 @@ export class PeerConnectionManager {
     this.remoteDescSet = false;
     this.makingOffer = false;
     this.destroyed = false;
+    this.peerMaxMessageSize = null;
 
     this.handshakeState = {
       offerSent: false,
@@ -180,6 +181,12 @@ export class PeerConnectionManager {
 
     channel.onopen = () => {
       if (this.destroyed) return;
+      try {
+        const localMax = this.pc?.sctp?.maxMessageSize || 65536;
+        channel.send(JSON.stringify({ type: 'PEER_CAPS', maxMessageSize: localMax }));
+      } catch {
+        // Non-fatal capability exchange failure
+      }
       notifyChannelState('open');
       this.detectConnectionRoute().catch(() => {});
       if (this.onDataChannel) {
@@ -201,10 +208,30 @@ export class PeerConnectionManager {
 
     channel.onmessage = (event) => {
       if (this.destroyed) return;
+      if (typeof event.data === 'string') {
+        try {
+          const parsed = JSON.parse(event.data);
+          if (parsed?.type === 'PEER_CAPS' && Number.isFinite(parsed.maxMessageSize)) {
+            this.peerMaxMessageSize = parsed.maxMessageSize;
+            return;
+          }
+        } catch {
+          // Pass non-JSON or other frames downstream cleanly
+        }
+      }
       if (this.onMessage) {
         this.onMessage(event.data, channel);
       }
     };
+
+    if (channel.readyState === 'open') {
+      try {
+        const localMax = this.pc?.sctp?.maxMessageSize || 65536;
+        channel.send(JSON.stringify({ type: 'PEER_CAPS', maxMessageSize: localMax }));
+      } catch {
+        // Ignore
+      }
+    }
 
     if (this.onDataChannel && channel.readyState === 'open') {
       this.onDataChannel(channel, direction);

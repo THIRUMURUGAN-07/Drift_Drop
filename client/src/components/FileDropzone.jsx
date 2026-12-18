@@ -28,6 +28,29 @@ const mimeToExtension = (mimeType) => {
   return map[mimeType] || 'bin';
 };
 
+const formatPasteTimestamp = () => {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+};
+
+const normalizePastedFile = (file) => {
+  const stamp = formatPasteTimestamp();
+  const isGenericImage =
+    file.type?.startsWith('image/') &&
+    (!file.name || file.name === 'image.png' || file.name === 'blob');
+
+  if (isGenericImage) {
+    const ext = mimeToExtension(file.type);
+    return new File([file], `pasted-screenshot-${stamp}.${ext}`, { type: file.type });
+  }
+  if (!file.name || file.name === 'blob') {
+    const ext = mimeToExtension(file.type);
+    return new File([file], `pasted-file-${stamp}.${ext}`, { type: file.type || 'application/octet-stream' });
+  }
+  return file;
+};
+
 const FileDropzone = ({ files, onAddFiles, onRemoveFile, disabled, enablePaste = true }) => {
   const inputRef = useRef(null);
   const [dragging, setDragging] = useState(false);
@@ -53,10 +76,15 @@ const FileDropzone = ({ files, onAddFiles, onRemoveFile, disabled, enablePaste =
     if (!enablePaste || disabled) return undefined;
 
     const handlePaste = (event) => {
+      const target = event.target;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) {
+        return;
+      }
       const clipboardFiles = event.clipboardData?.files;
       if (clipboardFiles && clipboardFiles.length > 0) {
         event.preventDefault();
-        handleFiles(clipboardFiles);
+        handleFiles(Array.from(clipboardFiles).map(normalizePastedFile));
       }
     };
 
@@ -81,8 +109,10 @@ const FileDropzone = ({ files, onAddFiles, onRemoveFile, disabled, enablePaste =
           const blob = await item.getType(fileType);
           if (blob && blob.size > 0) {
             const ext = mimeToExtension(fileType);
+            const stamp = formatPasteTimestamp();
+            const prefix = fileType.startsWith('image/') ? 'pasted-screenshot' : 'pasted-file';
             extracted.push(
-              new File([blob], `pasted_${Date.now()}.${ext}`, { type: fileType })
+              new File([blob], `${prefix}-${stamp}.${ext}`, { type: fileType })
             );
           }
         }

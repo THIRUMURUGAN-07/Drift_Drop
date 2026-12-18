@@ -36,8 +36,9 @@ const filesArrayRules = [
     .withMessage('mimeType cannot be empty'),
 
   body('files.*.sha256Hash')
+    .optional({ nullable: true, checkFalsy: true })
     .isString()
-    .withMessage('Each file must include an integrity digest string')
+    .withMessage('File integrity digest must be a string when provided')
     .trim()
     .matches(/^[a-fA-F0-9]{64}$/)
     .withMessage('File integrity digest must be a valid 64-character hexadecimal string'),

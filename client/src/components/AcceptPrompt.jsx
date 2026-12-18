@@ -59,7 +59,10 @@ const AcceptPrompt = ({ transfer, hasDecryptionKey, onAccept, onDecline, busy })
                   {sanitizeFileName(file.fileName)}
                 </p>
                 <p className="mono" style={{ fontSize: '0.73rem', color: '#4E4B4B' }}>
-                  {formatBytes(file.fileSize)} · Integrity ID: {file.sha256Hash?.slice(0, 14)}…
+                  {formatBytes(file.fileSize)} ·{' '}
+                  {file.sha256Hash
+                    ? `Integrity ID: ${file.sha256Hash.slice(0, 14)}…`
+                    : file.mimeType || 'Verified encrypted payload'}
                 </p>
               </div>
             </div>

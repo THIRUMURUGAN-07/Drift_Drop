@@ -1,17 +1,17 @@
 import { createSHA256 } from 'hash-wasm';
 
-const BULK_READ_SIZE = 4 * 1024 * 1024; // 4 MB disk read window per I/O cycle
+const BULK_READ_TARGET_BYTES = 16 * 1024 * 1024; // 16 MB double-buffered disk reads
 
 let senderAesKey = null;
-let cachedFile = null;
-let cachedBlockStart = 0;
-let cachedBlockEnd = 0;
-let cachedBlockBuffer = null;
+let senderState = null;
 
 let receiverAesKey = null;
 let receiverHasher = null;
 let receiverExpectedIndex = 0;
+let receiverReceivedBytes = 0;
 let receiverExpectedHash = '';
+let receiverExpectedBytes = null;
+let receiverExpectedPackets = null;
 
 const importAesKey = async (rawBytes, usages) => {
   return self.crypto.subtle.importKey(
@@ -23,11 +23,15 @@ const importAesKey = async (rawBytes, usages) => {
   );
 };
 
-const clearSenderCache = () => {
-  cachedFile = null;
-  cachedBlockStart = 0;
-  cachedBlockEnd = 0;
-  cachedBlockBuffer = null;
+const clearSenderState = () => {
+  senderState = null;
+};
+
+const buildPacketIv = (ivBase, packetIndex) => {
+  const iv = new Uint8Array(12);
+  iv.set(ivBase, 0);
+  new DataView(iv.buffer).setUint32(8, packetIndex >>> 0, false);
+  return iv;
 };
 
 const hashFileInWorker = async (id, file) => {
@@ -38,7 +42,7 @@ const hashFileInWorker = async (id, file) => {
   let lastProgress = -1;
 
   while (offset < file.size) {
-    const slice = file.slice(offset, offset + BULK_READ_SIZE);
+    const slice = file.slice(offset, offset + BULK_READ_TARGET_BYTES);
     const buffer = await slice.arrayBuffer();
     hasher.update(new Uint8Array(buffer));
     offset += buffer.byteLength;
@@ -53,48 +57,183 @@ const hashFileInWorker = async (id, file) => {
   self.postMessage({ id, type: 'HASH_DONE', sha256Hash: hasher.digest('hex') });
 };
 
-const encryptSliceInWorker = async ({ id, file, offset, length, packetIndex }) => {
+const startSenderFileInWorker = async ({ id, file, chunkSize }) => {
   if (!senderAesKey) {
     throw new Error('Sender encryption key not initialized in worker');
   }
 
-  // Read a 4 MB block once from disk and slice multiple encrypted packets out of RAM
+  const hasher = await createSHA256();
+  hasher.init();
+
+  const ivBase = self.crypto.getRandomValues(new Uint8Array(8));
+  const alignedBlockBytes = Math.max(
+    chunkSize,
+    Math.floor(BULK_READ_TARGET_BYTES / chunkSize) * chunkSize
+  );
+  const totalPackets = Math.max(1, Math.ceil(file.size / chunkSize));
+
+  const firstEnd = Math.min(file.size, alignedBlockBytes);
+  const prefetchPromise = file.slice(0, firstEnd).arrayBuffer();
+
+  senderState = {
+    file,
+    chunkSize,
+    alignedBlockBytes,
+    totalPackets,
+    ivBase,
+    hasher,
+    nextOffset: 0,
+    nextPacketIndex: 0,
+    currentBlock: null,
+    currentBlockStart: 0,
+    currentBlockEnd: 0,
+    prefetchStart: 0,
+    prefetchEnd: firstEnd,
+    prefetchPromise,
+  };
+
+  self.postMessage({
+    id,
+    type: 'SENDER_FILE_STARTED',
+    ivBase: Array.from(ivBase),
+    totalPackets,
+  });
+};
+
+const ensureSenderBlockForOffset = async (offset) => {
+  const st = senderState;
   if (
-    cachedFile !== file ||
-    !cachedBlockBuffer ||
-    offset < cachedBlockStart ||
-    offset + length > cachedBlockEnd
+    st.currentBlock &&
+    offset >= st.currentBlockStart &&
+    offset < st.currentBlockEnd
   ) {
-    const blockEnd = Math.min(file.size, offset + BULK_READ_SIZE);
-    cachedBlockBuffer = await file.slice(offset, blockEnd).arrayBuffer();
-    cachedFile = file;
-    cachedBlockStart = offset;
-    cachedBlockEnd = blockEnd;
+    return;
   }
 
-  const localStart = offset - cachedBlockStart;
-  const plainView = new Uint8Array(cachedBlockBuffer, localStart, length);
+  // Promote the prefetched 16 MB block and immediately prefetch the following block
+  if (st.prefetchPromise && offset >= st.prefetchStart && offset < st.prefetchEnd) {
+    st.currentBlock = await st.prefetchPromise;
+    st.currentBlockStart = st.prefetchStart;
+    st.currentBlockEnd = st.prefetchEnd;
+  } else {
+    const blockEnd = Math.min(st.file.size, offset + st.alignedBlockBytes);
+    st.currentBlock = await st.file.slice(offset, blockEnd).arrayBuffer();
+    st.currentBlockStart = offset;
+    st.currentBlockEnd = blockEnd;
+  }
 
-  const iv = self.crypto.getRandomValues(new Uint8Array(12));
-  const encryptedBuffer = await self.crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv },
-    senderAesKey,
-    plainView
+  const nextStart = st.currentBlockEnd;
+  if (nextStart < st.file.size) {
+    const nextEnd = Math.min(st.file.size, nextStart + st.alignedBlockBytes);
+    st.prefetchStart = nextStart;
+    st.prefetchEnd = nextEnd;
+    st.prefetchPromise = st.file.slice(nextStart, nextEnd).arrayBuffer();
+  } else {
+    st.prefetchPromise = null;
+  }
+};
+
+const encryptBatchInWorker = async ({ id, count = 6 }) => {
+  const st = senderState;
+  if (!st || !senderAesKey) {
+    throw new Error('Sender file pipeline is not initialized');
+  }
+
+  if (st.nextOffset >= st.file.size) {
+    const expectedHash = st.hasher.digest('hex').toLowerCase();
+    clearSenderState();
+    self.postMessage({
+      id,
+      type: 'ENCRYPT_BATCH_DONE',
+      packets: [],
+      done: true,
+      expectedHash,
+    });
+    return;
+  }
+
+  await ensureSenderBlockForOffset(st.nextOffset);
+
+  const items = [];
+  const batchCap = Math.max(1, Math.min(8, Number(count) || 6));
+
+  while (
+    items.length < batchCap &&
+    st.nextOffset < st.file.size &&
+    st.nextOffset < st.currentBlockEnd
+  ) {
+    const offset = st.nextOffset;
+    const length = Math.min(st.chunkSize, st.file.size - offset, st.currentBlockEnd - offset);
+    const localStart = offset - st.currentBlockStart;
+    const plainView = new Uint8Array(st.currentBlock, localStart, length);
+
+    // Single-pass sequential hash update in strict packet index order
+    st.hasher.update(plainView);
+
+    const packetIndex = st.nextPacketIndex;
+    const iv = buildPacketIv(st.ivBase, packetIndex);
+
+    items.push({
+      packetIndex,
+      plainByteLength: length,
+      iv,
+      plainView,
+    });
+
+    st.nextOffset += length;
+    st.nextPacketIndex += 1;
+  }
+
+  const cipherBuffers = await Promise.all(
+    items.map((item) =>
+      self.crypto.subtle.encrypt(
+        { name: 'AES-GCM', iv: item.iv },
+        senderAesKey,
+        item.plainView
+      )
+    )
   );
 
-  const combined = new Uint8Array(16 + encryptedBuffer.byteLength);
-  new DataView(combined.buffer).setUint32(0, packetIndex >>> 0, false);
-  combined.set(iv, 4);
-  combined.set(new Uint8Array(encryptedBuffer), 16);
+  const packets = [];
+  const transferList = [];
 
-  const outBuffer = combined.buffer;
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    const cipherBuf = cipherBuffers[i];
+    const combined = new Uint8Array(16 + cipherBuf.byteLength);
+    new DataView(combined.buffer).setUint32(0, item.packetIndex >>> 0, false);
+    combined.set(item.iv, 4);
+    combined.set(new Uint8Array(cipherBuf), 16);
+
+    const outBuf = combined.buffer;
+    packets.push({
+      packetIndex: item.packetIndex,
+      plainByteLength: item.plainByteLength,
+      encryptedBuffer: outBuf,
+    });
+    transferList.push(outBuf);
+  }
+
+  const done = st.nextOffset >= st.file.size;
+  let expectedHash = null;
+  if (done) {
+    expectedHash = st.hasher.digest('hex').toLowerCase();
+    clearSenderState();
+  }
+
   self.postMessage(
-    { id, type: 'ENCRYPT_DONE', packetIndex, plainByteLength: length, encryptedBuffer: outBuffer },
-    [outBuffer]
+    {
+      id,
+      type: 'ENCRYPT_BATCH_DONE',
+      packets,
+      done,
+      expectedHash,
+    },
+    transferList
   );
 };
 
-const decryptPacketInWorker = async ({ id, packetBuffer }) => {
+const decryptBatchInWorker = async ({ id, packetBuffers }) => {
   if (!receiverAesKey) {
     throw new Error('Receiver decryption key not initialized in worker');
   }
@@ -102,33 +241,59 @@ const decryptPacketInWorker = async ({ id, packetBuffer }) => {
     throw new Error('Receiver file integrity state is uninitialized');
   }
 
-  const frame = new Uint8Array(packetBuffer);
-  if (frame.byteLength <= 16) {
-    throw new Error('Corrupted encrypted packet: missing frame header or payload');
+  const items = [];
+  for (let i = 0; i < packetBuffers.length; i += 1) {
+    const frame = new Uint8Array(packetBuffers[i]);
+    if (frame.byteLength <= 16) {
+      throw new Error('Corrupted encrypted packet: missing frame header or payload');
+    }
+
+    const packetIndex = new DataView(frame.buffer, frame.byteOffset, 4).getUint32(0, false);
+    if (packetIndex !== receiverExpectedIndex) {
+      throw new Error(
+        `Packet ordering error: expected packet ${receiverExpectedIndex}, received ${packetIndex}`
+      );
+    }
+    receiverExpectedIndex += 1;
+
+    items.push({
+      packetIndex,
+      iv: frame.subarray(4, 16),
+      ciphertext: frame.subarray(16),
+    });
   }
 
-  const packetIndex = new DataView(frame.buffer, frame.byteOffset, 4).getUint32(0, false);
-  if (packetIndex !== receiverExpectedIndex) {
-    throw new Error(
-      `Packet ordering error: expected packet ${receiverExpectedIndex}, received ${packetIndex}`
-    );
-  }
-  receiverExpectedIndex += 1;
-
-  const iv = frame.subarray(4, 16);
-  const ciphertext = frame.subarray(16);
-
-  const plainBuffer = await self.crypto.subtle.decrypt(
-    { name: 'AES-GCM', iv },
-    receiverAesKey,
-    ciphertext
+  const plainBuffers = await Promise.all(
+    items.map((item) =>
+      self.crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: item.iv },
+        receiverAesKey,
+        item.ciphertext
+      )
+    )
   );
 
-  receiverHasher.update(new Uint8Array(plainBuffer));
+  const packets = [];
+  const transferList = [];
+
+  for (let i = 0; i < items.length; i += 1) {
+    const plainBuf = plainBuffers[i];
+    receiverHasher.update(new Uint8Array(plainBuf));
+    receiverReceivedBytes += plainBuf.byteLength;
+    packets.push({
+      packetIndex: items[i].packetIndex,
+      plainBuffer: plainBuf,
+    });
+    transferList.push(plainBuf);
+  }
 
   self.postMessage(
-    { id, type: 'DECRYPT_DONE', packetIndex, plainBuffer },
-    [plainBuffer]
+    {
+      id,
+      type: 'DECRYPT_BATCH_DONE',
+      packets,
+    },
+    transferList
   );
 };
 
@@ -141,14 +306,19 @@ self.onmessage = async (event) => {
     }
 
     if (type === 'INIT_SENDER') {
-      clearSenderCache();
+      clearSenderState();
       senderAesKey = await importAesKey(payload.rawAesKeyBytes, ['encrypt']);
       self.postMessage({ id, type: 'ACK' });
       return;
     }
 
-    if (type === 'ENCRYPT_SLICE') {
-      await encryptSliceInWorker({ id, ...payload });
+    if (type === 'START_SENDER_FILE') {
+      await startSenderFileInWorker({ id, ...payload });
+      return;
+    }
+
+    if (type === 'ENCRYPT_BATCH') {
+      await encryptBatchInWorker({ id, ...payload });
       return;
     }
 
@@ -156,7 +326,10 @@ self.onmessage = async (event) => {
       receiverAesKey = await importAesKey(payload.rawAesKeyBytes, ['decrypt']);
       receiverHasher = null;
       receiverExpectedIndex = 0;
+      receiverReceivedBytes = 0;
       receiverExpectedHash = '';
+      receiverExpectedBytes = null;
+      receiverExpectedPackets = null;
       self.postMessage({ id, type: 'ACK' });
       return;
     }
@@ -165,13 +338,23 @@ self.onmessage = async (event) => {
       receiverHasher = await createSHA256();
       receiverHasher.init();
       receiverExpectedIndex = 0;
+      receiverReceivedBytes = 0;
       receiverExpectedHash = String(payload.sha256Hash || '').toLowerCase();
+      receiverExpectedBytes =
+        Number.isFinite(payload.expectedBytes) ? Number(payload.expectedBytes) : null;
+      receiverExpectedPackets =
+        Number.isFinite(payload.expectedPackets) ? Number(payload.expectedPackets) : null;
       self.postMessage({ id, type: 'ACK' });
       return;
     }
 
+    if (type === 'DECRYPT_BATCH') {
+      await decryptBatchInWorker({ id, ...payload });
+      return;
+    }
+
     if (type === 'DECRYPT_PACKET') {
-      await decryptPacketInWorker({ id, ...payload });
+      await decryptBatchInWorker({ id, packetBuffers: [payload.packetBuffer] });
       return;
     }
 
@@ -180,13 +363,28 @@ self.onmessage = async (event) => {
         throw new Error('Receiver integrity state missing on file completion');
       }
       const computedHash = receiverHasher.digest('hex').toLowerCase();
-      const expectedHash = String(payload.sha256Hash || receiverExpectedHash || '').toLowerCase();
-      const verified = computedHash === expectedHash;
+      const expectedHash = String(payload.expectedHash || payload.sha256Hash || receiverExpectedHash || '').toLowerCase();
+      const expectedPackets = Number.isFinite(payload.expectedPackets)
+        ? Number(payload.expectedPackets)
+        : receiverExpectedPackets;
+      const expectedBytes = Number.isFinite(payload.expectedBytes)
+        ? Number(payload.expectedBytes)
+        : receiverExpectedBytes;
+
       const packetCount = receiverExpectedIndex;
+      const receivedBytes = receiverReceivedBytes;
+
+      const packetMatch = expectedPackets === null || packetCount === expectedPackets;
+      const byteMatch = expectedBytes === null || receivedBytes === expectedBytes;
+      const hashMatch = Boolean(expectedHash) && computedHash === expectedHash;
+      const verified = packetMatch && byteMatch && hashMatch;
 
       receiverHasher = null;
       receiverExpectedIndex = 0;
+      receiverReceivedBytes = 0;
       receiverExpectedHash = '';
+      receiverExpectedBytes = null;
+      receiverExpectedPackets = null;
 
       self.postMessage({
         id,
@@ -194,16 +392,23 @@ self.onmessage = async (event) => {
         computedHash,
         expectedHash,
         verified,
+        packetMatch,
+        byteMatch,
+        hashMatch,
         packetCount,
+        receivedBytes,
       });
       return;
     }
 
     if (type === 'RESET_STATE') {
-      clearSenderCache();
+      clearSenderState();
       receiverHasher = null;
       receiverExpectedIndex = 0;
+      receiverReceivedBytes = 0;
       receiverExpectedHash = '';
+      receiverExpectedBytes = null;
+      receiverExpectedPackets = null;
       self.postMessage({ id, type: 'ACK' });
     }
   } catch (err) {

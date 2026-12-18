@@ -1,5 +1,34 @@
 import mongoose from 'mongoose';
 
+const batchFileSummarySchema = new mongoose.Schema(
+  {
+    name: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    size: {
+      type: Number,
+      required: true,
+      min: 0,
+    },
+    mimeType: {
+      type: String,
+      default: 'application/octet-stream',
+    },
+    status: {
+      type: String,
+      enum: ['PENDING', 'COMPLETED', 'CANCELLED', 'FAILED', 'REJECTED'],
+      default: 'PENDING',
+    },
+    verified: {
+      type: Boolean,
+      default: false,
+    },
+  },
+  { _id: false }
+);
+
 const batchSummarySchema = new mongoose.Schema(
   {
     batchId: {
@@ -16,6 +45,14 @@ const batchSummarySchema = new mongoose.Schema(
       ref: 'User',
       default: null,
     },
+    senderUsername: {
+      type: String,
+      default: '',
+    },
+    receiverUsername: {
+      type: String,
+      default: '',
+    },
     fileCount: {
       type: Number,
       required: true,
@@ -28,12 +65,20 @@ const batchSummarySchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['COMPLETED', 'CANCELLED', 'REJECTED', 'FAILED'],
+      enum: ['PENDING_ACCEPT', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED', 'FAILED', 'REJECTED'],
       required: true,
+    },
+    startedAt: {
+      type: Date,
+      default: Date.now,
     },
     completedAt: {
       type: Date,
       default: Date.now,
+    },
+    files: {
+      type: [batchFileSummarySchema],
+      default: [],
     },
   },
   { _id: false }
@@ -104,6 +149,11 @@ const roomLogSchema = new mongoose.Schema(
     batches: {
       type: [batchSummarySchema],
       default: [],
+    },
+    deletedBy: {
+      type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+      default: [],
+      index: true,
     },
   },
   {
