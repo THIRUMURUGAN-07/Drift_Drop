@@ -131,7 +131,7 @@ const QrScanner = () => {
             Join with Room Code
           </label>
         </div>
-        <p style={{ fontSize: '0.78rem', color: '#64748B' }}>
+        <p style={{ fontSize: '0.78rem', color: '#2E4B70' }}>
           Enter the 8-character code shown on the sender&apos;s screen (e.g., ABCD-EF23)
         </p>
         <div style={{ display: 'flex', gap: '0.6rem' }}>
@@ -164,7 +164,7 @@ const QrScanner = () => {
           <h3 style={{ fontSize: '0.98rem', fontWeight: 700, color: '#080E1E' }}>
             Scan Sender QR Code
           </h3>
-          <p style={{ fontSize: '0.8rem', color: '#64748B' }}>
+          <p style={{ fontSize: '0.8rem', color: '#2E4B70' }}>
             Point your camera at the sender&apos;s QR modal for instant LAN pairing
           </p>
         </div>
@@ -182,7 +182,7 @@ const QrScanner = () => {
       <div className="scanner-box" style={{ display: scanning ? 'block' : 'flex', alignItems: 'center', justifyContent: 'center' }}>
         <div id={readerId} style={{ width: '100%' }} />
         {!scanning && (
-          <div style={{ padding: '2rem', textAlign: 'center', color: '#64748B', fontSize: '0.84rem' }}>
+          <div style={{ padding: '2rem', textAlign: 'center', color: '#2E4B70', fontSize: '0.84rem' }}>
             Camera preview is idle. Click <strong style={{ color: '#080E1E' }}>Start Camera</strong> to scan a QR code.
           </div>
         )}
@@ -201,7 +201,7 @@ const QrScanner = () => {
                 left: '0.85rem',
                 top: '50%',
                 transform: 'translateY(-50%)',
-                color: '#64748B',
+                color: '#2E4B70',
               }}
             />
             <input

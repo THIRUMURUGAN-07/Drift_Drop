@@ -14,11 +14,11 @@ export const DriftDropLogo = ({ size = 34 }) => (
     <rect x="2" y="2" width="60" height="60" rx="16" fill="#080E1E" />
     <path
       d="M16 24H37L31.5 18.5L34.5 15.5L46 27L34.5 38.5L31.5 35.5L37 30H16V24Z"
-      fill="#FFFFFF"
+      fill="#A9D3FF"
     />
     <path
       d="M48 40H27L32.5 45.5L29.5 48.5L18 37L29.5 25.5L32.5 28.5L27 34H48V40Z"
-      fill="#FFFFFF"
+      fill="#A9D3FF"
       fillOpacity="0.78"
     />
   </svg>

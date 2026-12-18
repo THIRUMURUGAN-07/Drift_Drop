@@ -55,7 +55,7 @@ const RoomHeaderCard = ({
               title="Verify this 4-digit safety code matches your peer's screen"
             >
               <ShieldCheck size={12} />
-              SAFETY CODE: {safetyCode}
+              Safety code: {safetyCode}
             </span>
           )}
           {roomCode && !peerUsername && (
@@ -72,7 +72,7 @@ const RoomHeaderCard = ({
               Connected with <strong>@{peerUsername}</strong>
             </>
           ) : (
-            <span style={{ color: '#64748B', fontWeight: 500 }}>{peerStatus || 'Waiting for peer to join…'}</span>
+            <span style={{ color: '#2E4B70', fontWeight: 500 }}>{peerStatus || 'Waiting for peer to join…'}</span>
           )}
         </p>
       </div>

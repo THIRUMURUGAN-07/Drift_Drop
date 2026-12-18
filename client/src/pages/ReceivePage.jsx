@@ -83,7 +83,7 @@ const ReceivePage = () => {
 
       {stage === 'declined' && (
         <div className="card" style={{ textAlign: 'center', padding: '2rem' }}>
-          <XCircle size={30} style={{ color: '#DC2626', marginBottom: '0.6rem' }} />
+          <XCircle size={30} style={{ color: '#991B1B', marginBottom: '0.6rem' }} />
           <h2 className="section-title">Batch Declined</h2>
           <p className="section-subtitle" style={{ marginTop: '0.35rem' }}>
             You declined the incoming batch. The room stays open if you want to send files.

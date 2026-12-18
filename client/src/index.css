@@ -1,24 +1,28 @@
 :root {
-  --bg-canvas: #e8eef5;
-  --surface-card: #eff4f9;
-  --surface-elevated: #e8eef5;
+  --bg-canvas: #a9d3ff;
+  --surface-card: #a9d3ff;
+  --surface-lifted: #b3d9ff;
+  --surface-recessed: #98c4f2;
+  --surface-highlight: #cfe6ff;
   --navy-solid: #080e1e;
   --navy-hover: #111b33;
-  --border-card: rgba(255, 255, 255, 0.8);
-  --border-recessed: rgba(15, 23, 42, 0.05);
-  --border-subtle: rgba(15, 23, 42, 0.1);
+  --border-card: rgba(207, 230, 255, 0.65);
+  --border-recessed: rgba(8, 14, 30, 0.08);
+  --border-subtle: rgba(8, 14, 30, 0.14);
   --text-primary: #080e1e;
-  --text-secondary: #334155;
-  --text-muted: #64748b;
-  --text-on-navy: #ffffff;
-  --danger-text: #dc2626;
-  --danger-bg: #fee2e2;
-  --danger-border: #fecaca;
+  --text-secondary: #1b304d;
+  --text-muted: #2e4b70;
+  --text-on-navy: #a9d3ff;
+  --muted-on-navy: #6d93bd;
+  --danger-text: #991b1b;
+  --danger-bg: rgba(220, 38, 38, 0.14);
+  --danger-border: rgba(220, 38, 38, 0.35);
   --emerald-dot: #10b981;
-  --shadow-card: 12px 12px 26px rgba(15, 23, 42, 0.08), -10px -10px 24px rgba(255, 255, 255, 0.95);
-  --shadow-pill: 5px 5px 12px rgba(15, 23, 42, 0.08), -4px -4px 10px rgba(255, 255, 255, 0.92);
-  --shadow-navy: 0 8px 18px rgba(8, 14, 30, 0.18);
-  --shadow-inset: inset 4px 4px 9px rgba(15, 23, 42, 0.07), inset -4px -4px 9px rgba(255, 255, 255, 0.9);
+  --progress-track: #8abbf0;
+  --shadow-card: 12px 12px 26px rgba(8, 14, 30, 0.14), -10px -10px 24px rgba(207, 230, 255, 0.7);
+  --shadow-pill: 5px 5px 12px rgba(8, 14, 30, 0.13), -4px -4px 10px rgba(207, 230, 255, 0.65);
+  --shadow-navy: 0 8px 18px rgba(8, 14, 30, 0.22);
+  --shadow-inset: inset 4px 4px 9px rgba(8, 14, 30, 0.12), inset -4px -4px 9px rgba(207, 230, 255, 0.55);
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
@@ -61,7 +65,7 @@ input {
   flex: 1;
 }
 
-/* Floating Soft Alabaster Pill Navbar */
+/* Floating Sky-Blue Pill Navbar */
 .navbar-wrap {
   position: sticky;
   top: 0;
@@ -138,7 +142,7 @@ input {
 }
 
 .card-elevated {
-  background: var(--bg-canvas);
+  background: var(--surface-recessed);
   border: 1px solid var(--border-recessed);
   border-radius: 18px;
   padding: 1.15rem;
@@ -175,7 +179,7 @@ input {
   flex-wrap: wrap;
   padding: 1rem 1.35rem;
   border-radius: 26px;
-  background: var(--surface-card);
+  background: var(--surface-lifted);
   border: 1px solid var(--border-card);
   box-shadow: var(--shadow-card);
 }
@@ -266,7 +270,7 @@ input {
   background: var(--surface-card);
   border: 1px solid var(--border-card);
   box-shadow: var(--shadow-pill);
-  color: #0b1220;
+  color: var(--text-primary);
   font-weight: 600;
   font-size: 0.86rem;
   cursor: pointer;
@@ -274,7 +278,7 @@ input {
 }
 
 .btn-secondary:hover:not(:disabled) {
-  background: #f8fafc;
+  background: var(--surface-lifted);
 }
 
 .btn-secondary:disabled {
@@ -299,7 +303,7 @@ input {
 }
 
 .btn-danger:hover:not(:disabled) {
-  filter: brightness(0.97);
+  filter: brightness(0.96);
 }
 
 .btn-danger:disabled {
@@ -325,9 +329,9 @@ input {
   padding: 0.72rem 1rem;
   border-radius: 16px;
   border: 1px solid var(--border-recessed);
-  background: var(--bg-canvas);
+  background: var(--surface-recessed);
   box-shadow: var(--shadow-inset);
-  color: #0b1220;
+  color: var(--text-primary);
   font-size: 0.92rem;
   outline: none;
   transition: border-color 0.15s ease;
@@ -345,9 +349,9 @@ input {
 .input:-webkit-autofill:hover,
 .input:-webkit-autofill:focus,
 .input:-webkit-autofill:active {
-  -webkit-box-shadow: 0 0 0 1000px #e8eef5 inset !important;
-  -webkit-text-fill-color: #0b1220 !important;
-  caret-color: #0b1220;
+  -webkit-box-shadow: 0 0 0 1000px #98c4f2 inset !important;
+  -webkit-text-fill-color: #080e1e !important;
+  caret-color: #080e1e;
   border-color: var(--border-subtle);
   transition: background-color 5000s ease-in-out 0s;
 }
@@ -373,22 +377,22 @@ input {
   min-width: 0;
   border: none;
   background: transparent;
-  color: #ffffff;
+  color: var(--text-on-navy);
   font-size: 0.9rem;
   outline: none;
   padding: 0.42rem 0.25rem;
 }
 
 .search-pill-input::placeholder {
-  color: #94a3b8;
+  color: var(--muted-on-navy);
 }
 
 .search-pill-input:-webkit-autofill,
 .search-pill-input:-webkit-autofill:hover,
 .search-pill-input:-webkit-autofill:focus {
   -webkit-box-shadow: 0 0 0 1000px #080e1e inset !important;
-  -webkit-text-fill-color: #ffffff !important;
-  caret-color: #ffffff;
+  -webkit-text-fill-color: #a9d3ff !important;
+  caret-color: #a9d3ff;
 }
 
 .search-pill-submit {
@@ -398,8 +402,8 @@ input {
   padding: 0.52rem 1.05rem;
   border-radius: 9999px;
   border: none;
-  background: #f8fafc;
-  color: #080e1e;
+  background: var(--bg-canvas);
+  color: var(--navy-solid);
   font-weight: 700;
   font-size: 0.8rem;
   cursor: pointer;
@@ -424,7 +428,7 @@ input {
 .alert-info {
   padding: 0.85rem 1.05rem;
   border-radius: 16px;
-  background: var(--bg-canvas);
+  background: var(--surface-recessed);
   border: 1px solid var(--border-recessed);
   box-shadow: var(--shadow-inset);
   color: var(--text-secondary);
@@ -436,7 +440,7 @@ input {
   display: inline-flex;
   padding: 0.32rem;
   border-radius: 9999px;
-  background: var(--bg-canvas);
+  background: var(--surface-recessed);
   border: 1px solid var(--border-recessed);
   box-shadow: var(--shadow-inset);
   gap: 0.3rem;
@@ -447,7 +451,7 @@ input {
   border: none;
   border-radius: 9999px;
   background: transparent;
-  color: #0b1220;
+  color: var(--text-primary);
   font-weight: 600;
   font-size: 0.85rem;
   cursor: pointer;
@@ -478,11 +482,11 @@ input {
 
 /* Recessed Dropzone */
 .dropzone {
-  border: 1.5px dashed rgba(15, 23, 42, 0.22);
+  border: 1.5px dashed rgba(8, 14, 30, 0.25);
   border-radius: 20px;
   padding: 2rem 1.25rem;
   text-align: center;
-  background: var(--bg-canvas);
+  background: var(--surface-recessed);
   box-shadow: var(--shadow-inset);
   cursor: pointer;
   transition: border-color 0.15s ease, background-color 0.15s ease;
@@ -491,7 +495,7 @@ input {
 .dropzone:hover,
 .dropzone.dragging {
   border-color: var(--navy-solid);
-  background: #e2e8f0;
+  background: var(--progress-track);
 }
 
 .file-list {
@@ -508,7 +512,7 @@ input {
   gap: 0.75rem;
   padding: 0.75rem 1rem;
   border-radius: 16px;
-  background: var(--bg-canvas);
+  background: var(--surface-recessed);
   border: 1px solid var(--border-recessed);
   box-shadow: var(--shadow-inset);
 }
@@ -522,7 +526,7 @@ input {
   width: 100%;
   height: 11px;
   border-radius: 9999px;
-  background: #e2e8f0;
+  background: var(--progress-track);
   box-shadow: var(--shadow-inset);
   overflow: hidden;
 }
@@ -549,7 +553,7 @@ input {
 .metric-box {
   padding: 0.85rem 0.95rem;
   border-radius: 18px;
-  background: var(--bg-canvas);
+  background: var(--surface-recessed);
   border: 1px solid var(--border-recessed);
   box-shadow: var(--shadow-inset);
 }
@@ -630,7 +634,7 @@ input {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(8, 14, 30, 0.45);
+  background: rgba(8, 14, 30, 0.52);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -649,7 +653,7 @@ input {
 }
 
 .qr-frame {
-  background: #ffffff;
+  background: var(--surface-highlight);
   padding: 1rem;
   border-radius: 18px;
   display: inline-flex;
@@ -678,7 +682,7 @@ input {
   border-radius: 20px;
   overflow: hidden;
   border: 1px solid var(--border-recessed);
-  background: var(--bg-canvas);
+  background: var(--surface-recessed);
   box-shadow: var(--shadow-inset);
   min-height: 230px;
 }
@@ -693,7 +697,7 @@ input {
 .history-item {
   padding: 0.9rem 1.05rem;
   border-radius: 18px;
-  background: var(--bg-canvas);
+  background: var(--surface-recessed);
   border: 1px solid var(--border-recessed);
   box-shadow: var(--shadow-inset);
   display: flex;

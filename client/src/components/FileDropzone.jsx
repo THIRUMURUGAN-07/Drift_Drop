@@ -140,9 +140,9 @@ const FileDropzone = ({ files, onAddFiles, onRemoveFile, disabled, enablePaste =
             padding: '0.75rem',
             borderRadius: '9999px',
             background: '#080E1E',
-            color: '#FFFFFF',
+            color: '#A9D3FF',
             marginBottom: '0.75rem',
-            boxShadow: '0 8px 18px rgba(8, 14, 30, 0.16)',
+            boxShadow: '0 8px 18px rgba(8, 14, 30, 0.22)',
           }}
         >
           <UploadCloud size={22} />
@@ -150,7 +150,7 @@ const FileDropzone = ({ files, onAddFiles, onRemoveFile, disabled, enablePaste =
         <p style={{ fontWeight: 600, color: '#080E1E', fontSize: '0.94rem' }}>
           Drop files here, click to browse, or press Ctrl+V to paste
         </p>
-        <p style={{ fontSize: '0.8rem', color: '#64748B', marginTop: '0.3rem' }}>
+        <p style={{ fontSize: '0.8rem', color: '#2E4B70', marginTop: '0.3rem' }}>
           Supports large installers, archives, and documents — streamed directly between devices
         </p>
 
@@ -184,7 +184,7 @@ const FileDropzone = ({ files, onAddFiles, onRemoveFile, disabled, enablePaste =
               justifyContent: 'space-between',
               alignItems: 'center',
               fontSize: '0.78rem',
-              color: '#334155',
+              color: '#1B304D',
               marginBottom: '0.5rem',
             }}
           >
@@ -216,7 +216,7 @@ const FileDropzone = ({ files, onAddFiles, onRemoveFile, disabled, enablePaste =
                       >
                         {safeName}
                       </p>
-                      <p className="mono" style={{ fontSize: '0.73rem', color: '#64748B' }}>
+                      <p className="mono" style={{ fontSize: '0.73rem', color: '#2E4B70' }}>
                         {getExtensionBadge(safeName)} · {formatBytes(file.size)} ·{' '}
                         {file.type || 'application/octet-stream'}
                       </p>
