@@ -1,28 +1,28 @@
 :root {
-  --bg-canvas: #a9d3ff;
-  --surface-card: #a9d3ff;
-  --surface-lifted: #b3d9ff;
-  --surface-recessed: #98c4f2;
-  --surface-highlight: #cfe6ff;
+  --bg-canvas: #c0e6fd;
+  --surface-card: #c0e6fd;
+  --surface-lifted: #cbebfe;
+  --surface-recessed: #aed6ef;
+  --surface-highlight: #dcf2fe;
   --navy-solid: #080e1e;
   --navy-hover: #111b33;
-  --border-card: rgba(207, 230, 255, 0.65);
+  --border-card: rgba(220, 242, 254, 0.7);
   --border-recessed: rgba(8, 14, 30, 0.08);
   --border-subtle: rgba(8, 14, 30, 0.14);
   --text-primary: #080e1e;
-  --text-secondary: #1b304d;
-  --text-muted: #2e4b70;
-  --text-on-navy: #a9d3ff;
-  --muted-on-navy: #6d93bd;
+  --text-secondary: #1a324a;
+  --text-muted: #2e4f6e;
+  --text-on-navy: #c0e6fd;
+  --muted-on-navy: #7aaacc;
   --danger-text: #991b1b;
   --danger-bg: rgba(220, 38, 38, 0.14);
   --danger-border: rgba(220, 38, 38, 0.35);
   --emerald-dot: #10b981;
-  --progress-track: #8abbf0;
-  --shadow-card: 12px 12px 26px rgba(8, 14, 30, 0.14), -10px -10px 24px rgba(207, 230, 255, 0.7);
-  --shadow-pill: 5px 5px 12px rgba(8, 14, 30, 0.13), -4px -4px 10px rgba(207, 230, 255, 0.65);
+  --progress-track: #9fceec;
+  --shadow-card: 12px 12px 26px rgba(8, 14, 30, 0.13), -10px -10px 24px rgba(220, 242, 254, 0.75);
+  --shadow-pill: 5px 5px 12px rgba(8, 14, 30, 0.12), -4px -4px 10px rgba(220, 242, 254, 0.72);
   --shadow-navy: 0 8px 18px rgba(8, 14, 30, 0.22);
-  --shadow-inset: inset 4px 4px 9px rgba(8, 14, 30, 0.12), inset -4px -4px 9px rgba(207, 230, 255, 0.55);
+  --shadow-inset: inset 4px 4px 9px rgba(8, 14, 30, 0.11), inset -4px -4px 9px rgba(220, 242, 254, 0.6);
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
@@ -349,7 +349,7 @@ input {
 .input:-webkit-autofill:hover,
 .input:-webkit-autofill:focus,
 .input:-webkit-autofill:active {
-  -webkit-box-shadow: 0 0 0 1000px #98c4f2 inset !important;
+  -webkit-box-shadow: 0 0 0 1000px #aed6ef inset !important;
   -webkit-text-fill-color: #080e1e !important;
   caret-color: #080e1e;
   border-color: var(--border-subtle);
@@ -391,8 +391,8 @@ input {
 .search-pill-input:-webkit-autofill:hover,
 .search-pill-input:-webkit-autofill:focus {
   -webkit-box-shadow: 0 0 0 1000px #080e1e inset !important;
-  -webkit-text-fill-color: #a9d3ff !important;
-  caret-color: #a9d3ff;
+  -webkit-text-fill-color: #c0e6fd !important;
+  caret-color: #c0e6fd;
 }
 
 .search-pill-submit {

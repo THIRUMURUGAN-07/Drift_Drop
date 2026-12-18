@@ -73,7 +73,7 @@ const QrShareModal = ({ shareUrl, roomCode, sessionId, peerStatus, onClose }) =>
             }}
           >
             <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.72rem', color: '#2E4B70', fontWeight: 600 }} className="mono">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.72rem', color: '#2E4F6E', fontWeight: 600 }} className="mono">
                 <KeyRound size={12} />
                 <span>SHORT ROOM CODE (EXPIRES 20 MIN)</span>
               </div>
@@ -107,7 +107,7 @@ const QrShareModal = ({ shareUrl, roomCode, sessionId, peerStatus, onClose }) =>
           <>
             <div style={{ display: 'flex', justifyContent: 'center', marginTop: '0.85rem' }}>
               <div className="qr-frame">
-                <QRCodeSVG value={shareUrl} size={190} level="M" bgColor="#cfe6ff" fgColor="#080e1e" />
+                <QRCodeSVG value={shareUrl} size={190} level="M" bgColor="#dcf2fe" fgColor="#080e1e" />
               </div>
             </div>
 
@@ -138,7 +138,7 @@ const QrShareModal = ({ shareUrl, roomCode, sessionId, peerStatus, onClose }) =>
           </>
         )}
 
-        <p style={{ fontSize: '0.76rem', color: '#2E4B70', marginTop: '0.9rem' }}>
+        <p style={{ fontSize: '0.76rem', color: '#2E4F6E', marginTop: '0.9rem' }}>
           Keep this workspace open until your peer connects. Room locks permanently to the first
           authenticated peer.
         </p>

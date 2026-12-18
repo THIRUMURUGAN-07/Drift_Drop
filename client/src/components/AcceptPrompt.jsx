@@ -27,7 +27,7 @@ const AcceptPrompt = ({ transfer, hasDecryptionKey, onAccept, onDecline, busy })
           <p className="mono" style={{ fontSize: '1.1rem', fontWeight: 700, color: '#080E1E' }}>
             {formatBytes(transfer.totalSize)}
           </p>
-          <p className="mono" style={{ fontSize: '0.74rem', color: '#2E4B70' }}>
+          <p className="mono" style={{ fontSize: '0.74rem', color: '#2E4F6E' }}>
             {transfer.files?.length || 0} {(transfer.files?.length || 0) === 1 ? 'FILE' : 'FILES'}
           </p>
         </div>
@@ -58,7 +58,7 @@ const AcceptPrompt = ({ transfer, hasDecryptionKey, onAccept, onDecline, busy })
                 >
                   {sanitizeFileName(file.fileName)}
                 </p>
-                <p className="mono" style={{ fontSize: '0.73rem', color: '#2E4B70' }}>
+                <p className="mono" style={{ fontSize: '0.73rem', color: '#2E4F6E' }}>
                   {formatBytes(file.fileSize)} · Integrity ID: {file.sha256Hash?.slice(0, 14)}…
                 </p>
               </div>

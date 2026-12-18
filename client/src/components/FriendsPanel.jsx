@@ -145,7 +145,7 @@ const FriendsPanel = () => {
           Find Users by Username
         </label>
         <div className="search-pill-bar">
-          <Search size={16} style={{ color: '#A9D3FF', flexShrink: 0 }} />
+          <Search size={16} style={{ color: '#C0E6FD', flexShrink: 0 }} />
           <input
             id="friend-search-input"
             type="text"
@@ -166,7 +166,7 @@ const FriendsPanel = () => {
       {/* Search Results */}
       {searchResults.length > 0 && (
         <div className="card-elevated" style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-          <p className="mono" style={{ fontSize: '0.73rem', color: '#2E4B70', fontWeight: 600 }}>
+          <p className="mono" style={{ fontSize: '0.73rem', color: '#2E4F6E', fontWeight: 600 }}>
             SEARCH RESULTS
           </p>
           {searchResults.map((u) => (
@@ -260,12 +260,12 @@ const FriendsPanel = () => {
 
       {/* Accepted Friends List */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-        <p className="mono" style={{ fontSize: '0.73rem', color: '#2E4B70', fontWeight: 600 }}>
+        <p className="mono" style={{ fontSize: '0.73rem', color: '#2E4F6E', fontWeight: 600 }}>
           ACCEPTED FRIENDS ({friends.length})
         </p>
 
         {friendsLoading && friends.length === 0 ? (
-          <p className="mono" style={{ color: '#2E4B70', fontSize: '0.82rem' }}>
+          <p className="mono" style={{ color: '#2E4F6E', fontSize: '0.82rem' }}>
             LOADING FRIENDS…
           </p>
         ) : friends.length === 0 ? (
@@ -274,7 +274,7 @@ const FriendsPanel = () => {
             style={{
               padding: '1.5rem 1rem',
               textAlign: 'center',
-              color: '#2E4B70',
+              color: '#2E4F6E',
               fontSize: '0.84rem',
             }}
           >
@@ -299,7 +299,7 @@ const FriendsPanel = () => {
                     width: '8px',
                     height: '8px',
                     borderRadius: '50%',
-                    backgroundColor: friend.isOnline ? '#10B981' : '#2E4B70',
+                    backgroundColor: friend.isOnline ? '#10B981' : '#2E4F6E',
                     flexShrink: 0,
                   }}
                 />
@@ -343,7 +343,7 @@ const FriendsPanel = () => {
       {/* Outgoing Pending Requests */}
       {outgoingRequests.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-          <p className="mono" style={{ fontSize: '0.72rem', color: '#2E4B70', fontWeight: 600 }}>
+          <p className="mono" style={{ fontSize: '0.72rem', color: '#2E4F6E', fontWeight: 600 }}>
             SENT REQUESTS ({outgoingRequests.length})
           </p>
           {outgoingRequests.map((out) => (
@@ -352,7 +352,7 @@ const FriendsPanel = () => {
               className="file-row"
               style={{ fontSize: '0.8rem' }}
             >
-              <span className="mono" style={{ color: '#1B304D', fontWeight: 600 }}>
+              <span className="mono" style={{ color: '#1A324A', fontWeight: 600 }}>
                 @{out.user.username}
               </span>
               <button

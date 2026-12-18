@@ -72,7 +72,7 @@ const RoomHeaderCard = ({
               Connected with <strong>@{peerUsername}</strong>
             </>
           ) : (
-            <span style={{ color: '#2E4B70', fontWeight: 500 }}>{peerStatus || 'Waiting for peer to join…'}</span>
+            <span style={{ color: '#2E4F6E', fontWeight: 500 }}>{peerStatus || 'Waiting for peer to join…'}</span>
           )}
         </p>
       </div>
