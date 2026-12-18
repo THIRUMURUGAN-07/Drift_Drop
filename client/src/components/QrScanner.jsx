@@ -126,12 +126,12 @@ const QrScanner = () => {
       {/* Short Room Code Join */}
       <form onSubmit={handleCodeSubmit} className="card-elevated" style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-          <KeyRound size={15} style={{ color: '#FFFFFF' }} />
-          <label className="field-label" htmlFor="join-room-code" style={{ margin: 0, color: '#FFFFFF' }}>
+          <KeyRound size={15} style={{ color: '#080E1E' }} />
+          <label className="field-label" htmlFor="join-room-code" style={{ margin: 0, color: '#080E1E' }}>
             Join with Room Code
           </label>
         </div>
-        <p style={{ fontSize: '0.78rem', color: '#737373' }}>
+        <p style={{ fontSize: '0.78rem', color: '#64748B' }}>
           Enter the 8-character code shown on the sender&apos;s screen (e.g., ABCD-EF23)
         </p>
         <div style={{ display: 'flex', gap: '0.6rem' }}>
@@ -161,10 +161,10 @@ const QrScanner = () => {
         }}
       >
         <div>
-          <h3 style={{ fontSize: '0.98rem', fontWeight: 600, color: '#FFFFFF' }}>
+          <h3 style={{ fontSize: '0.98rem', fontWeight: 700, color: '#080E1E' }}>
             Scan Sender QR Code
           </h3>
-          <p style={{ fontSize: '0.8rem', color: '#737373' }}>
+          <p style={{ fontSize: '0.8rem', color: '#64748B' }}>
             Point your camera at the sender&apos;s QR modal for instant LAN pairing
           </p>
         </div>
@@ -182,8 +182,8 @@ const QrScanner = () => {
       <div className="scanner-box" style={{ display: scanning ? 'block' : 'flex', alignItems: 'center', justifyContent: 'center' }}>
         <div id={readerId} style={{ width: '100%' }} />
         {!scanning && (
-          <div style={{ padding: '2rem', textAlign: 'center', color: '#737373', fontSize: '0.84rem' }}>
-            Camera preview is idle. Click <strong style={{ color: '#FFFFFF' }}>Start Camera</strong> to scan a QR code.
+          <div style={{ padding: '2rem', textAlign: 'center', color: '#64748B', fontSize: '0.84rem' }}>
+            Camera preview is idle. Click <strong style={{ color: '#080E1E' }}>Start Camera</strong> to scan a QR code.
           </div>
         )}
       </div>
@@ -201,7 +201,7 @@ const QrScanner = () => {
                 left: '0.85rem',
                 top: '50%',
                 transform: 'translateY(-50%)',
-                color: '#737373',
+                color: '#64748B',
               }}
             />
             <input

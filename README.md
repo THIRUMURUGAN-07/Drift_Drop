@@ -139,6 +139,7 @@ Drift_Drop/
         │   ├── Navbar.jsx
         │   ├── FriendsPanel.jsx
         │   ├── RoomHeaderCard.jsx
+        │   ├── RoomTransferWorkspace.jsx
         │   ├── FileDropzone.jsx
         │   ├── QrShareModal.jsx
         │   ├── QrScanner.jsx

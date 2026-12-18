@@ -12,7 +12,7 @@ const RoomPage = lazy(() => import('./pages/RoomPage.jsx'));
 
 const PageFallback = () => (
   <div className="main-container" style={{ textAlign: 'center', paddingTop: '4rem' }}>
-    <p className="mono" style={{ color: '#FFFFFF' }}>
+    <p className="mono" style={{ color: '#080E1E', fontWeight: 600 }}>
       LOADING WORKSPACE…
     </p>
   </div>
@@ -25,7 +25,7 @@ const ProtectedRoute = ({ children }) => {
   if (loading) {
     return (
       <div className="main-container" style={{ textAlign: 'center', paddingTop: '4rem' }}>
-        <p className="mono" style={{ color: '#FFFFFF' }}>
+        <p className="mono" style={{ color: '#080E1E', fontWeight: 600 }}>
           INITIALIZING ENCRYPTED SESSION…
         </p>
       </div>
@@ -67,16 +67,13 @@ const IncomingFriendInviteBanner = () => {
   };
 
   return (
-    <div
-      className="active-session-banner"
-      style={{ marginBottom: '1.25rem', borderColor: '#FFFFFF' }}
-    >
+    <div className="active-session-banner" style={{ marginBottom: '1.25rem' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
         <span className="crypto-badge">
           <Radio size={13} />
           DIRECT FRIEND INVITE
         </span>
-        <span style={{ fontSize: '0.9rem', color: '#FFFFFF' }}>
+        <span style={{ fontSize: '0.9rem', color: '#080E1E' }}>
           <strong>@{incomingInvite.from?.username}</strong> wants to connect directly in a private room
         </span>
       </div>

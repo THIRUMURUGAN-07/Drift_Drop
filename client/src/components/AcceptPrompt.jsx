@@ -19,15 +19,15 @@ const AcceptPrompt = ({ transfer, hasDecryptionKey, onAccept, onDecline, busy })
           </span>
           <h2 className="section-title">Incoming Encrypted Transfer</h2>
           <p className="section-subtitle">
-            From <strong style={{ color: '#FFFFFF' }}>@{transfer.sender?.username || 'peer'}</strong> (verified peer)
+            From <strong style={{ color: '#080E1E' }}>@{transfer.sender?.username || 'peer'}</strong> (verified peer)
           </p>
         </div>
 
         <div style={{ textAlign: 'right' }}>
-          <p className="mono" style={{ fontSize: '1.1rem', fontWeight: 600, color: '#FFFFFF' }}>
+          <p className="mono" style={{ fontSize: '1.1rem', fontWeight: 700, color: '#080E1E' }}>
             {formatBytes(transfer.totalSize)}
           </p>
-          <p className="mono" style={{ fontSize: '0.74rem', color: '#737373' }}>
+          <p className="mono" style={{ fontSize: '0.74rem', color: '#64748B' }}>
             {transfer.files?.length || 0} {(transfer.files?.length || 0) === 1 ? 'FILE' : 'FILES'}
           </p>
         </div>
@@ -44,13 +44,13 @@ const AcceptPrompt = ({ transfer, hasDecryptionKey, onAccept, onDecline, busy })
         {transfer.files?.map((file, idx) => (
           <div key={`${file.fileName}-${idx}`} className="file-row">
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', minWidth: 0 }}>
-              <FileText size={16} style={{ color: '#FFFFFF', flexShrink: 0 }} />
+              <FileText size={16} style={{ color: '#080E1E', flexShrink: 0 }} />
               <div style={{ minWidth: 0 }}>
                 <p
                   style={{
                     fontSize: '0.88rem',
-                    fontWeight: 500,
-                    color: '#FFFFFF',
+                    fontWeight: 600,
+                    color: '#080E1E',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
@@ -58,7 +58,7 @@ const AcceptPrompt = ({ transfer, hasDecryptionKey, onAccept, onDecline, busy })
                 >
                   {sanitizeFileName(file.fileName)}
                 </p>
-                <p className="mono" style={{ fontSize: '0.73rem', color: '#737373' }}>
+                <p className="mono" style={{ fontSize: '0.73rem', color: '#64748B' }}>
                   {formatBytes(file.fileSize)} · Integrity ID: {file.sha256Hash?.slice(0, 14)}…
                 </p>
               </div>

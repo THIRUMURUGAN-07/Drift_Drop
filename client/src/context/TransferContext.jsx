@@ -854,9 +854,15 @@ export const TransferProvider = ({ children }) => {
       setPeerUsername(name);
       setPeerStatus(`Connected with @${name}`);
       appendLog(`Peer @${name} joined locked room`, 'accent');
+      const hasActiveBatch = Boolean(
+        activeBatchRef.current?.files?.length > 0 || activePayloadRef.current
+      );
+      if (!hasActiveBatch) {
+        setStatus('READY');
+      }
       setStage((prev) => {
         if (prev === 'waiting_peer') {
-          return transfer || activePayloadRef.current ? 'awaiting_approval' : 'ready';
+          return hasActiveBatch ? 'awaiting_approval' : 'ready';
         }
         return prev;
       });
@@ -1320,7 +1326,7 @@ export const TransferProvider = ({ children }) => {
           setBatchId(null);
           setBatchDirection(null);
           setTransfer(null);
-          setStatus('PENDING_ACCEPT');
+          setStatus('READY');
         }
 
         ensurePeerManager(targetSessionId, false);
@@ -1357,6 +1363,7 @@ export const TransferProvider = ({ children }) => {
 
         if (!data.transfer) {
           setAcknowledged(false);
+          setStatus('READY');
           setStage('ready');
           setIncomingBatchPending(false);
           setPeerStatus(`Connected with @${hostUsername}`);
@@ -1433,9 +1440,9 @@ export const TransferProvider = ({ children }) => {
     setShareUrl('');
     setShowQrModal(false);
     setHasDecryptionKey(true);
-    setTransfer({ sessionId: createdSessionId, isLocked: true, connectionMode: 'FRIEND_DIRECT' });
+    setTransfer(null);
     setPeerUsername(data.friend?.username || '');
-    setStatus('PENDING_ACCEPT');
+    setStatus('READY');
     setStage('waiting_peer');
     setPeerStatus(`Inviting @${data.friend?.username || 'friend'}…`);
     appendLog(`Sent direct room invite to @${data.friend?.username || 'friend'}`, 'accent');

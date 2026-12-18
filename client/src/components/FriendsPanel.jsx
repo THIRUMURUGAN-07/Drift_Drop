@@ -47,7 +47,7 @@ const FriendsPanel = () => {
       const { data } = await api.get('/friends/search', { params: { q: trimmed } });
       setSearchResults(data.users || []);
       if ((data.users || []).length === 0) {
-        setFeedback(`No verified users matching "${trimmed}"`);
+        setFeedback(`No users matching "${trimmed}"`);
       }
     } catch (err) {
       setError(err.response?.data?.message || 'Unable to search users');
@@ -139,35 +139,23 @@ const FriendsPanel = () => {
         </span>
       </div>
 
-      {/* Username search */}
+      {/* Focal Dark Midnight-Navy Full-Pill Search Bar */}
       <form onSubmit={handleSearch} className="field-group">
         <label className="field-label" htmlFor="friend-search-input">
-          Find Verified Users by Username
+          Find Users by Username
         </label>
-        <div style={{ display: 'flex', gap: '0.55rem' }}>
-          <div style={{ position: 'relative', flex: 1 }}>
-            <Search
-              size={15}
-              style={{
-                position: 'absolute',
-                left: '0.85rem',
-                top: '50%',
-                transform: 'translateY(-50%)',
-                color: '#737373',
-              }}
-            />
-            <input
-              id="friend-search-input"
-              type="text"
-              className="input"
-              style={{ paddingLeft: '2.3rem' }}
-              placeholder="Search username…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
-          <button type="submit" className="btn-secondary" disabled={searching}>
-            <span>{searching ? 'Searching…' : 'Search'}</span>
+        <div className="search-pill-bar">
+          <Search size={16} style={{ color: '#FFFFFF', flexShrink: 0 }} />
+          <input
+            id="friend-search-input"
+            type="text"
+            className="search-pill-input"
+            placeholder="Search username…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <button type="submit" className="search-pill-submit" disabled={searching}>
+            {searching ? 'Searching…' : 'Search'}
           </button>
         </div>
       </form>
@@ -178,7 +166,7 @@ const FriendsPanel = () => {
       {/* Search Results */}
       {searchResults.length > 0 && (
         <div className="card-elevated" style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-          <p className="mono" style={{ fontSize: '0.73rem', color: '#A3A3A3' }}>
+          <p className="mono" style={{ fontSize: '0.73rem', color: '#64748B', fontWeight: 600 }}>
             SEARCH RESULTS
           </p>
           {searchResults.map((u) => (
@@ -189,11 +177,11 @@ const FriendsPanel = () => {
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 gap: '0.75rem',
-                paddingTop: '0.45rem',
-                borderTop: '1px solid #262626',
+                paddingTop: '0.5rem',
+                borderTop: '1px solid rgba(15, 23, 42, 0.08)',
               }}
             >
-              <span className="mono" style={{ fontSize: '0.85rem', color: '#FFFFFF' }}>
+              <span className="mono" style={{ fontSize: '0.85rem', color: '#080E1E', fontWeight: 600 }}>
                 @{u.username}
               </span>
               {u.relationStatus === 'ACCEPTED' ? (
@@ -211,7 +199,7 @@ const FriendsPanel = () => {
                   className="btn-primary"
                   disabled={busyId === u.id}
                   onClick={() => handleSendRequest(u.id, u.username)}
-                  style={{ padding: '0.38rem 0.75rem', fontSize: '0.78rem' }}
+                  style={{ padding: '0.4rem 0.85rem', fontSize: '0.78rem' }}
                 >
                   <UserPlus size={14} />
                   <span>Add Friend</span>
@@ -225,7 +213,7 @@ const FriendsPanel = () => {
       {/* Incoming Friend Requests */}
       {incomingRequests.length > 0 && (
         <div className="card-elevated" style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
-          <p className="mono" style={{ fontSize: '0.73rem', color: '#FFFFFF' }}>
+          <p className="mono" style={{ fontSize: '0.73rem', color: '#080E1E', fontWeight: 700 }}>
             INCOMING FRIEND REQUESTS ({incomingRequests.length})
           </p>
           {incomingRequests.map((reqItem) => (
@@ -236,11 +224,11 @@ const FriendsPanel = () => {
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 gap: '0.75rem',
-                paddingTop: '0.45rem',
-                borderTop: '1px solid #262626',
+                paddingTop: '0.5rem',
+                borderTop: '1px solid rgba(15, 23, 42, 0.08)',
               }}
             >
-              <span className="mono" style={{ fontSize: '0.85rem', color: '#FFFFFF' }}>
+              <span className="mono" style={{ fontSize: '0.85rem', color: '#080E1E', fontWeight: 600 }}>
                 @{reqItem.user.username}
               </span>
               <div style={{ display: 'flex', gap: '0.45rem' }}>
@@ -249,7 +237,7 @@ const FriendsPanel = () => {
                   className="btn-primary"
                   disabled={busyId === reqItem.friendshipId}
                   onClick={() => handleRespond(reqItem.friendshipId, 'ACCEPT')}
-                  style={{ padding: '0.35rem 0.7rem', fontSize: '0.76rem' }}
+                  style={{ padding: '0.38rem 0.8rem', fontSize: '0.76rem' }}
                 >
                   <Check size={13} />
                   <span>Accept</span>
@@ -259,7 +247,7 @@ const FriendsPanel = () => {
                   className="btn-secondary"
                   disabled={busyId === reqItem.friendshipId}
                   onClick={() => handleRespond(reqItem.friendshipId, 'DECLINE')}
-                  style={{ padding: '0.35rem 0.65rem', fontSize: '0.76rem' }}
+                  style={{ padding: '0.38rem 0.75rem', fontSize: '0.76rem' }}
                 >
                   <X size={13} />
                   <span>Decline</span>
@@ -272,26 +260,25 @@ const FriendsPanel = () => {
 
       {/* Accepted Friends List */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-        <p className="mono" style={{ fontSize: '0.73rem', color: '#A3A3A3' }}>
+        <p className="mono" style={{ fontSize: '0.73rem', color: '#64748B', fontWeight: 600 }}>
           ACCEPTED FRIENDS ({friends.length})
         </p>
 
         {friendsLoading && friends.length === 0 ? (
-          <p className="mono" style={{ color: '#737373', fontSize: '0.82rem' }}>
+          <p className="mono" style={{ color: '#64748B', fontSize: '0.82rem' }}>
             LOADING FRIENDS…
           </p>
         ) : friends.length === 0 ? (
           <div
+            className="card-elevated"
             style={{
               padding: '1.5rem 1rem',
               textAlign: 'center',
-              color: '#737373',
+              color: '#64748B',
               fontSize: '0.84rem',
-              border: '1px dashed #262626',
-              borderRadius: '8px',
             }}
           >
-            No friends added yet. Search a verified username above to connect.
+            No friends added yet. Search a username above to connect.
           </div>
         ) : (
           friends.map((friend) => (
@@ -303,6 +290,7 @@ const FriendsPanel = () => {
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 gap: '0.75rem',
+                flexWrap: 'wrap',
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', minWidth: 0 }}>
@@ -311,11 +299,11 @@ const FriendsPanel = () => {
                     width: '8px',
                     height: '8px',
                     borderRadius: '50%',
-                    backgroundColor: friend.isOnline ? '#FFFFFF' : '#404040',
+                    backgroundColor: friend.isOnline ? '#10B981' : '#94A3B8',
                     flexShrink: 0,
                   }}
                 />
-                <span className="mono" style={{ fontSize: '0.88rem', color: '#FFFFFF', fontWeight: 600 }}>
+                <span className="mono" style={{ fontSize: '0.88rem', color: '#080E1E', fontWeight: 700 }}>
                   @{friend.user.username}
                 </span>
                 <span className={`status-pill ${friend.isOnline ? 'completed' : ''}`}>
@@ -330,7 +318,7 @@ const FriendsPanel = () => {
                     className="btn-primary"
                     disabled={busyId === friend.user.id}
                     onClick={() => handleDirectConnect(friend)}
-                    style={{ padding: '0.42rem 0.85rem', fontSize: '0.78rem' }}
+                    style={{ padding: '0.44rem 0.95rem', fontSize: '0.78rem' }}
                   >
                     <Send size={13} />
                     <span>{busyId === friend.user.id ? 'Inviting…' : 'Connect / Send File'}</span>
@@ -342,7 +330,7 @@ const FriendsPanel = () => {
                   disabled={busyId === friend.friendshipId}
                   onClick={() => handleRemove(friend.friendshipId)}
                   aria-label={`Remove @${friend.user.username}`}
-                  style={{ padding: '0.42rem 0.55rem' }}
+                  style={{ padding: '0.44rem 0.65rem' }}
                 >
                   <Trash2 size={13} />
                 </button>
@@ -355,23 +343,16 @@ const FriendsPanel = () => {
       {/* Outgoing Pending Requests */}
       {outgoingRequests.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-          <p className="mono" style={{ fontSize: '0.72rem', color: '#737373' }}>
+          <p className="mono" style={{ fontSize: '0.72rem', color: '#64748B', fontWeight: 600 }}>
             SENT REQUESTS ({outgoingRequests.length})
           </p>
           {outgoingRequests.map((out) => (
             <div
               key={out.friendshipId}
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                padding: '0.5rem 0.75rem',
-                border: '1px solid #262626',
-                borderRadius: '8px',
-                fontSize: '0.8rem',
-              }}
+              className="file-row"
+              style={{ fontSize: '0.8rem' }}
             >
-              <span className="mono" style={{ color: '#A3A3A3' }}>
+              <span className="mono" style={{ color: '#334155', fontWeight: 600 }}>
                 @{out.user.username}
               </span>
               <button
@@ -379,7 +360,7 @@ const FriendsPanel = () => {
                 className="btn-secondary"
                 disabled={busyId === out.friendshipId}
                 onClick={() => handleRemove(out.friendshipId)}
-                style={{ padding: '0.28rem 0.65rem', fontSize: '0.74rem' }}
+                style={{ padding: '0.32rem 0.75rem', fontSize: '0.74rem' }}
               >
                 Cancel
               </button>

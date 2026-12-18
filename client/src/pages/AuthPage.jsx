@@ -85,10 +85,10 @@ const AuthPage = () => {
           <div style={{ display: 'inline-flex', margin: '0 auto 0.9rem' }}>
             <DriftDropLogo size={48} />
           </div>
-          <h1 style={{ fontSize: '1.35rem', fontWeight: 700, color: '#FFFFFF' }}>
+          <h1 style={{ fontSize: '1.35rem', fontWeight: 700, color: '#080E1E' }}>
             Drift Drop
           </h1>
-          <p style={{ fontSize: '0.84rem', color: '#737373', marginTop: '0.25rem' }}>
+          <p style={{ fontSize: '0.84rem', color: '#64748B', marginTop: '0.25rem' }}>
             Zero-knowledge peer-to-peer encrypted file transfers
           </p>
           <div style={{ marginTop: '0.75rem' }}>
@@ -156,11 +156,11 @@ const AuthPage = () => {
               marginTop: '0.2rem',
             }}
           >
-            <div style={{ flex: 1, height: '1px', background: '#262626' }} />
-            <span className="mono" style={{ fontSize: '0.7rem', color: '#737373' }}>
+            <div style={{ flex: 1, height: '1px', background: 'rgba(15, 23, 42, 0.12)' }} />
+            <span className="mono" style={{ fontSize: '0.7rem', color: '#64748B' }}>
               OR CONTINUE WITH EMAIL
             </span>
-            <div style={{ flex: 1, height: '1px', background: '#262626' }} />
+            <div style={{ flex: 1, height: '1px', background: 'rgba(15, 23, 42, 0.12)' }} />
           </div>
         </div>
 

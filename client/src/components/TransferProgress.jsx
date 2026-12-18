@@ -45,6 +45,8 @@ const TransferProgress = ({
     verificationResults.length > 0 &&
     verificationResults.every((r) => r.verified);
 
+  const isRoomReadyIdle = status === 'READY' || stage === 'ready';
+
   let percentNumber = 0;
   if (
     status === 'COMPLETED' ||
@@ -68,6 +70,7 @@ const TransferProgress = ({
 
   const canCancel =
     Boolean(onCancel) &&
+    !isRoomReadyIdle &&
     (status === 'PENDING_ACCEPT' ||
       status === 'PAUSED' ||
       stage === 'waiting_peer' ||
@@ -75,7 +78,16 @@ const TransferProgress = ({
       stage === 'connecting_tunnel' ||
       stage === 'streaming');
 
-  const activeStageIndex = getStageIndex(stage);
+  const activeStageIndex = isRoomReadyIdle ? -1 : getStageIndex(stage);
+
+  const tunnelPillLabel =
+    connectionState === 'connected'
+      ? 'TUNNEL: CONNECTED'
+      : connectionState
+        ? `TUNNEL: ${connectionState.toUpperCase()}`
+        : isRoomReadyIdle
+          ? 'TUNNEL: CONNECTING'
+          : '';
 
   return (
     <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
@@ -88,15 +100,13 @@ const TransferProgress = ({
             </span>
             <span
               className={`status-pill ${
-                isCompleted ? 'completed' : isErrorLike ? 'failed' : 'active'
+                isCompleted || isRoomReadyIdle ? 'active' : isErrorLike ? 'failed' : 'active'
               }`}
             >
               {status}
             </span>
-            {connectionState && (
-              <span className="status-pill mono">
-                TUNNEL: {connectionState.toUpperCase()}
-              </span>
+            {tunnelPillLabel && (
+              <span className="status-pill mono">{tunnelPillLabel}</span>
             )}
             {connectionRoute && (
               <span className="status-pill">{connectionRoute}</span>
@@ -128,14 +138,20 @@ const TransferProgress = ({
               <span>Cancel Transfer</span>
             </button>
           )}
-          <div className="mono" style={{ fontSize: '1.35rem', fontWeight: 700, color: '#FFFFFF', marginLeft: '0.25rem' }}>
+          <div className="mono" style={{ fontSize: '1.35rem', fontWeight: 700, color: '#080E1E', marginLeft: '0.25rem' }}>
             {percentDisplay}
           </div>
         </div>
       </div>
 
+      {isRoomReadyIdle && (
+        <div className="alert-info">
+          Room connected — drop, browse, or paste files above to start transferring.
+        </div>
+      )}
+
       {isPaused && (
-        <div className="alert-info" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
+        <div className="alert-info" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
           <span>
             {pausedBy?.isSelf
               ? 'Paused by you — stream and saved progress remain intact.'
@@ -146,7 +162,7 @@ const TransferProgress = ({
               type="button"
               className="btn-primary"
               onClick={onResume}
-              style={{ padding: '0.35rem 0.75rem', fontSize: '0.78rem' }}
+              style={{ padding: '0.35rem 0.85rem', fontSize: '0.78rem' }}
             >
               <Play size={13} />
               <span>Resume</span>
@@ -219,7 +235,7 @@ const TransferProgress = ({
       </div>
 
       {progress?.storageMode && direction === 'incoming' && (
-        <p className="mono" style={{ fontSize: '0.75rem', color: '#737373' }}>
+        <p className="mono" style={{ fontSize: '0.75rem', color: '#64748B' }}>
           STORAGE MODE:{' '}
           {progress.storageMode === 'disk-stream'
             ? 'Direct Device Storage'
@@ -229,8 +245,8 @@ const TransferProgress = ({
 
       {verificationResults && verificationResults.length > 0 && (
         <div className="card-elevated" style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.86rem', fontWeight: 600, color: '#FFFFFF' }}>
-            <ShieldCheck size={16} style={{ color: '#FFFFFF' }} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.86rem', fontWeight: 600, color: '#080E1E' }}>
+            <ShieldCheck size={16} style={{ color: '#080E1E' }} />
             <span>Verified Integrity Check</span>
           </div>
 
@@ -243,13 +259,13 @@ const TransferProgress = ({
                 justifyContent: 'space-between',
                 gap: '0.75rem',
                 fontSize: '0.8rem',
-                paddingTop: '0.35rem',
-                borderTop: '1px solid #262626',
+                paddingTop: '0.45rem',
+                borderTop: '1px solid rgba(15, 23, 42, 0.08)',
               }}
             >
               <div style={{ minWidth: 0 }}>
-                <p style={{ color: '#FFFFFF', fontWeight: 500 }}>{sanitizeFileName(res.fileName)}</p>
-                <p className="mono" style={{ fontSize: '0.72rem', color: '#737373' }}>
+                <p style={{ color: '#080E1E', fontWeight: 600 }}>{sanitizeFileName(res.fileName)}</p>
+                <p className="mono" style={{ fontSize: '0.72rem', color: '#64748B' }}>
                   Integrity ID: {res.actualHash.slice(0, 24)}…
                 </p>
               </div>
@@ -267,7 +283,7 @@ const TransferProgress = ({
 
       {direction === 'incoming' && verificationResults && verificationResults.length > 0 && (
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-          <span className="mono" style={{ fontSize: '0.8rem', color: acknowledged ? '#FFFFFF' : '#A3A3A3' }}>
+          <span className="mono" style={{ fontSize: '0.8rem', color: acknowledged ? '#080E1E' : '#334155', fontWeight: 600 }}>
             {acknowledged
               ? 'RECEIPT ACKNOWLEDGED & LOGGED'
               : 'Confirm verified integrity and acknowledge receipt to complete audit log'}
@@ -303,7 +319,7 @@ const TransferProgress = ({
 
       {logs.length > 0 && (
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.4rem', fontSize: '0.75rem', color: '#737373' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.45rem', fontSize: '0.75rem', color: '#64748B' }}>
             <Terminal size={13} />
             <span className="mono">LIVE SESSION LOG</span>
           </div>
@@ -314,13 +330,13 @@ const TransferProgress = ({
                 style={{
                   color:
                     entry.tone === 'error'
-                      ? '#EF4444'
+                      ? '#F87171'
                       : entry.tone === 'accent'
                         ? '#FFFFFF'
-                        : '#A3A3A3',
+                        : '#E2E8F0',
                 }}
               >
-                <span style={{ color: '#737373' }}>[{entry.time}]</span> {entry.text}
+                <span style={{ color: '#94A3B8' }}>[{entry.time}]</span> {entry.text}
               </div>
             ))}
           </div>
