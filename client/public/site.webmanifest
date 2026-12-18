@@ -4,7 +4,7 @@
   "description": "Authenticated peer-to-peer encrypted workspace transfer tool.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#C0E6FD",
+  "background_color": "#DEDCDC",
   "theme_color": "#080E1E",
   "icons": [
     {

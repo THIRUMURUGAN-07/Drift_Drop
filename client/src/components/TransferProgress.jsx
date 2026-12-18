@@ -235,7 +235,7 @@ const TransferProgress = ({
       </div>
 
       {progress?.storageMode && direction === 'incoming' && (
-        <p className="mono" style={{ fontSize: '0.75rem', color: '#2E4F6E' }}>
+        <p className="mono" style={{ fontSize: '0.75rem', color: '#4E4B4B' }}>
           STORAGE MODE:{' '}
           {progress.storageMode === 'disk-stream'
             ? 'Direct Device Storage'
@@ -265,7 +265,7 @@ const TransferProgress = ({
             >
               <div style={{ minWidth: 0 }}>
                 <p style={{ color: '#080E1E', fontWeight: 600 }}>{sanitizeFileName(res.fileName)}</p>
-                <p className="mono" style={{ fontSize: '0.72rem', color: '#2E4F6E' }}>
+                <p className="mono" style={{ fontSize: '0.72rem', color: '#4E4B4B' }}>
                   Integrity ID: {res.actualHash.slice(0, 24)}…
                 </p>
               </div>
@@ -283,7 +283,7 @@ const TransferProgress = ({
 
       {direction === 'incoming' && verificationResults && verificationResults.length > 0 && (
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-          <span className="mono" style={{ fontSize: '0.8rem', color: acknowledged ? '#080E1E' : '#1A324A', fontWeight: 600 }}>
+          <span className="mono" style={{ fontSize: '0.8rem', color: acknowledged ? '#080E1E' : '#252A36', fontWeight: 600 }}>
             {acknowledged
               ? 'RECEIPT ACKNOWLEDGED & LOGGED'
               : 'Confirm verified integrity and acknowledge receipt to complete audit log'}
@@ -319,7 +319,7 @@ const TransferProgress = ({
 
       {logs.length > 0 && (
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.45rem', fontSize: '0.75rem', color: '#2E4F6E' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.45rem', fontSize: '0.75rem', color: '#4E4B4B' }}>
             <Terminal size={13} />
             <span className="mono">LIVE SESSION LOG</span>
           </div>
@@ -332,11 +332,11 @@ const TransferProgress = ({
                     entry.tone === 'error'
                       ? '#F87171'
                       : entry.tone === 'accent'
-                        ? '#DCF2FE'
-                        : '#C0E6FD',
+                        ? '#F2F0F0'
+                        : '#DEDCDC',
                 }}
               >
-                <span style={{ color: '#7AAACC' }}>[{entry.time}]</span> {entry.text}
+                <span style={{ color: '#9A9898' }}>[{entry.time}]</span> {entry.text}
               </div>
             ))}
           </div>

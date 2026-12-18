@@ -177,7 +177,7 @@ const DashboardPage = () => {
               <Radio size={13} />
               Inside Room · {sessionId.slice(0, 8)}…
             </span>
-            <span className="mono" style={{ fontSize: '0.82rem', color: '#1A324A', fontWeight: 600 }}>
+            <span className="mono" style={{ fontSize: '0.82rem', color: '#252A36', fontWeight: 600 }}>
               {peerUsername ? `Connected with @${peerUsername}` : peerStatus} · {status}
               {status !== 'READY' ? ` (${pct}%)` : ''}
               {progress?.speedMBps && status === 'IN_PROGRESS' ? ` · ${progress.speedMBps.toFixed(2)} MB/s` : ''}
@@ -242,7 +242,7 @@ const DashboardPage = () => {
           <h1 style={{ fontSize: '1.45rem', fontWeight: 700, color: '#080E1E', letterSpacing: '-0.02em' }}>
             Encrypted P2P Workspace
           </h1>
-          <p style={{ fontSize: '0.86rem', color: '#2E4F6E', marginTop: '0.2rem' }}>
+          <p style={{ fontSize: '0.86rem', color: '#4E4B4B', marginTop: '0.2rem' }}>
             Zero server payload buffering. Direct browser-to-browser streaming.
           </p>
         </div>
@@ -385,7 +385,7 @@ const DashboardPage = () => {
             <div className="card">
               <Suspense
                 fallback={
-                  <p className="mono" style={{ color: '#2E4F6E', padding: '2rem', textAlign: 'center' }}>
+                  <p className="mono" style={{ color: '#4E4B4B', padding: '2rem', textAlign: 'center' }}>
                     LOADING SCANNER…
                   </p>
                 }
@@ -424,7 +424,7 @@ const DashboardPage = () => {
               style={{
                 padding: '2rem 1rem',
                 textAlign: 'center',
-                color: '#2E4F6E',
+                color: '#4E4B4B',
                 fontSize: '0.84rem',
               }}
             >
@@ -460,7 +460,7 @@ const DashboardPage = () => {
                     }}
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                      <span className="mono" style={{ fontSize: '0.73rem', color: '#2E4F6E', fontWeight: 600 }}>
+                      <span className="mono" style={{ fontSize: '0.73rem', color: '#4E4B4B', fontWeight: 600 }}>
                         ROOM {roomItem.roomId?.slice(0, 8)} ·{' '}
                         {MODE_LABELS[roomItem.connectionMode] || roomItem.connectionMode}
                       </span>
@@ -472,7 +472,7 @@ const DashboardPage = () => {
                         {peerName ? `Paired with @${peerName}` : 'Waiting for peer'}
                       </p>
                       {batches.length > 0 && (
-                        <span style={{ color: '#2E4F6E', display: 'inline-flex', alignItems: 'center', gap: '0.2rem', fontSize: '0.72rem' }} className="mono">
+                        <span style={{ color: '#4E4B4B', display: 'inline-flex', alignItems: 'center', gap: '0.2rem', fontSize: '0.72rem' }} className="mono">
                           {isExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
                           {batches.length} {batches.length === 1 ? 'batch' : 'batches'}
                         </span>
@@ -487,7 +487,7 @@ const DashboardPage = () => {
                         gap: '0.5rem',
                         flexWrap: 'wrap',
                         fontSize: '0.72rem',
-                        color: '#2E4F6E',
+                        color: '#4E4B4B',
                       }}
                     >
                       <span>
@@ -523,7 +523,7 @@ const DashboardPage = () => {
                               justifyContent: 'space-between',
                               alignItems: 'center',
                               fontSize: '0.71rem',
-                              color: '#1A324A',
+                              color: '#252A36',
                               gap: '0.5rem',
                             }}
                           >
