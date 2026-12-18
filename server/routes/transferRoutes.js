@@ -1,6 +1,6 @@
 import express from 'express';
 import {
-  clearClosedRoomLogs,
+  clearAllRoomLogs,
   createRoomBatch,
   createTransferSession,
   deleteRoomLog,
@@ -26,7 +26,8 @@ router.use(protect);
 router.post('/', createTransferValidator, validateRequest, createTransferSession);
 router.post('/:sessionId/batch', createBatchValidator, validateRequest, createRoomBatch);
 router.get('/', getRoomLogs);
-router.delete('/closed/clear', clearClosedRoomLogs);
+router.delete('/clear', clearAllRoomLogs);
+router.delete('/closed/clear', clearAllRoomLogs);
 router.get('/:sessionId', sessionIdParamValidator, validateRequest, getTransferBySessionId);
 router.delete('/:sessionId', sessionIdParamValidator, validateRequest, deleteRoomLog);
 router.patch(

@@ -1,4 +1,5 @@
 import RoomLog from '../models/RoomLog.js';
+import TransferLog from '../models/TransferLog.js';
 
 export const populateRoomLog = (query) =>
   query
@@ -8,6 +9,21 @@ export const populateRoomLog = (query) =>
     .populate('batches.sender', 'username')
     .populate('batches.receiver', 'username');
 
+export const pruneRoomLogIfEligible = async (roomLog) => {
+  if (!roomLog) return false;
+  if (roomLog.status === 'WAITING' || roomLog.status === 'ACTIVE') {
+    return false;
+  }
+  const participants = [roomLog.host?.toString(), roomLog.guest?.toString()].filter(Boolean);
+  const deletedSet = new Set((roomLog.deletedBy || []).map((id) => id.toString()));
+  if (participants.length > 0 && participants.every((pId) => deletedSet.has(pId))) {
+    await RoomLog.deleteOne({ _id: roomLog._id });
+    await TransferLog.deleteMany({ parentSessionId: roomLog.roomId });
+    return true;
+  }
+  return false;
+};
+
 export const emitRoomLogUpdated = async (io, roomId) => {
   if (!io || !roomId) return null;
 
@@ -16,11 +32,12 @@ export const emitRoomLogUpdated = async (io, roomId) => {
 
   const hostId = populated.host?._id?.toString() || populated.host?.toString();
   const guestId = populated.guest?._id?.toString() || populated.guest?.toString();
+  const deletedSet = new Set((populated.deletedBy || []).map((id) => id.toString()));
 
-  if (hostId) {
+  if (hostId && !deletedSet.has(hostId)) {
     io.to(`user:${hostId}`).emit('room-log-updated', { roomLog: populated });
   }
-  if (guestId && guestId !== hostId) {
+  if (guestId && guestId !== hostId && !deletedSet.has(guestId)) {
     io.to(`user:${guestId}`).emit('room-log-updated', { roomLog: populated });
   }
 
@@ -30,6 +47,11 @@ export const emitRoomLogUpdated = async (io, roomId) => {
 export const emitRoomLogDeleted = (io, userId, payload) => {
   if (!io || !userId) return;
   io.to(`user:${userId}`).emit('room-log-deleted', payload);
+};
+
+export const emitRoomLogsCleared = (io, userId, payload) => {
+  if (!io || !userId) return;
+  io.to(`user:${userId}`).emit('room-logs-cleared', payload);
 };
 
 export const markRoomActive = async (io, { roomId, guestId, connectionMode }) => {
@@ -144,7 +166,7 @@ export const markRoomClosed = async (io, roomId) => {
   const nextStatus =
     existing.totalBatches === 0 && !existing.guest ? 'CANCELLED' : 'CLOSED';
 
-  await RoomLog.findOneAndUpdate(
+  const updated = await RoomLog.findOneAndUpdate(
     { roomId },
     {
       $set: {
@@ -152,8 +174,14 @@ export const markRoomClosed = async (io, roomId) => {
         closedAt: now,
         lastActivityAt: now,
       },
-    }
+    },
+    { new: true }
   );
+
+  const pruned = await pruneRoomLogIfEligible(updated);
+  if (pruned) {
+    return null;
+  }
 
   return emitRoomLogUpdated(io, roomId);
 };

@@ -111,6 +111,7 @@ export const TransferProvider = ({ children }) => {
   const attemptIdRef = useRef(0);
   const stageRef = useRef('idle');
   const statusRef = useRef('PENDING_ACCEPT');
+  const deletedRoomIdsRef = useRef(new Set());
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
@@ -145,7 +146,8 @@ export const TransferProvider = ({ children }) => {
     setHistoryLoading(true);
     try {
       const { data } = await api.get('/rooms/logs');
-      setHistory(data.roomLogs || data.transfers || []);
+      const items = data.roomLogs || data.transfers || [];
+      setHistory(items.filter((item) => !deletedRoomIdsRef.current.has(item.roomId)));
     } catch {
       // Non-fatal if history fetch fails
     } finally {
@@ -180,6 +182,7 @@ export const TransferProvider = ({ children }) => {
 
     const onRoomLogUpdated = ({ roomLog }) => {
       if (!roomLog?.roomId) return;
+      if (deletedRoomIdsRef.current.has(roomLog.roomId)) return;
       setHistory((prev) => {
         const filtered = prev.filter((item) => item.roomId !== roomLog.roomId);
         return [roomLog, ...filtered]
@@ -189,9 +192,11 @@ export const TransferProvider = ({ children }) => {
     };
 
     const onRoomLogDeleted = ({ roomId, roomIds }) => {
-      const removed = new Set([roomId, ...(Array.isArray(roomIds) ? roomIds : [])].filter(Boolean));
-      if (removed.size === 0) return;
-      setHistory((prev) => prev.filter((item) => !removed.has(item.roomId)));
+      const removed = [roomId, ...(Array.isArray(roomIds) ? roomIds : [])].filter(Boolean);
+      if (removed.length === 0) return;
+      removed.forEach((id) => deletedRoomIdsRef.current.add(id));
+      const removedSet = new Set(removed);
+      setHistory((prev) => prev.filter((item) => !removedSet.has(item.roomId)));
     };
 
     const onFriendPresenceUpdated = ({ userId, isOnline }) => {
@@ -223,6 +228,7 @@ export const TransferProvider = ({ children }) => {
 
     socket.on('room-log-updated', onRoomLogUpdated);
     socket.on('room-log-deleted', onRoomLogDeleted);
+    socket.on('room-logs-cleared', onRoomLogDeleted);
     socket.on('friend-presence-updated', onFriendPresenceUpdated);
     socket.on('friends-updated', onFriendsUpdated);
     socket.on('incoming-friend-invite', onIncomingFriendInvite);
@@ -231,6 +237,7 @@ export const TransferProvider = ({ children }) => {
     return () => {
       socket.off('room-log-updated', onRoomLogUpdated);
       socket.off('room-log-deleted', onRoomLogDeleted);
+      socket.off('room-logs-cleared', onRoomLogDeleted);
       socket.off('friend-presence-updated', onFriendPresenceUpdated);
       socket.off('friends-updated', onFriendsUpdated);
       socket.off('incoming-friend-invite', onIncomingFriendInvite);
@@ -322,6 +329,7 @@ export const TransferProvider = ({ children }) => {
       activeBatchRef.current = null;
       isHostRef.current = false;
       roomTokenRef.current = '';
+      deletedRoomIdsRef.current.clear();
       setSessionId(null);
       setBatchId(null);
       setRoomRole(null);
@@ -1178,28 +1186,45 @@ export const TransferProvider = ({ children }) => {
 
   const deleteRoomLog = async (targetRoomId) => {
     if (!targetRoomId) return { ok: false };
+    let previousSnapshot = [];
+    deletedRoomIdsRef.current.add(targetRoomId);
+    setHistory((prev) => {
+      previousSnapshot = prev;
+      return prev.filter((item) => item.roomId !== targetRoomId);
+    });
+
     try {
-      await api.delete(`/rooms/logs/${targetRoomId}`);
-      setHistory((prev) => prev.filter((item) => item.roomId !== targetRoomId));
+      await api.delete(`/transfers/${targetRoomId}`);
       return { ok: true };
     } catch (err) {
+      deletedRoomIdsRef.current.delete(targetRoomId);
+      setHistory(previousSnapshot);
       const msg = err.response?.data?.message || 'Failed to delete room log';
-      setError(msg);
       return { ok: false, message: msg };
     }
   };
 
-  const clearClosedRoomLogs = async () => {
+  const clearAllRoomLogs = async () => {
+    let previousSnapshot = [];
+    const addedIds = [];
+    setHistory((prev) => {
+      previousSnapshot = prev;
+      prev.forEach((item) => {
+        if (item?.roomId && !deletedRoomIdsRef.current.has(item.roomId)) {
+          deletedRoomIdsRef.current.add(item.roomId);
+          addedIds.push(item.roomId);
+        }
+      });
+      return [];
+    });
+
     try {
-      const { data } = await api.delete('/rooms/logs/closed/clear');
-      const cleared = new Set(data?.clearedIds || []);
-      if (cleared.size > 0) {
-        setHistory((prev) => prev.filter((item) => !cleared.has(item.roomId)));
-      }
+      await api.delete('/transfers/clear');
       return { ok: true };
     } catch (err) {
-      const msg = err.response?.data?.message || 'Failed to clear closed room logs';
-      setError(msg);
+      addedIds.forEach((id) => deletedRoomIdsRef.current.delete(id));
+      setHistory(previousSnapshot);
+      const msg = err.response?.data?.message || 'Failed to clear transfer logs';
       return { ok: false, message: msg };
     }
   };
@@ -1808,7 +1833,8 @@ export const TransferProvider = ({ children }) => {
         historyLoading,
         fetchHistory,
         deleteRoomLog,
-        clearClosedRoomLogs,
+        clearAllRoomLogs,
+        clearClosedRoomLogs: clearAllRoomLogs,
         friends,
         incomingRequests,
         outgoingRequests,

@@ -75,7 +75,7 @@ const DashboardPage = () => {
     historyLoading,
     fetchHistory,
     deleteRoomLog,
-    clearClosedRoomLogs,
+    clearAllRoomLogs,
     friends,
     incomingRequests,
     sessionId,
@@ -123,12 +123,10 @@ const DashboardPage = () => {
   const [expandedRoomId, setExpandedRoomId] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
-  const [clearingClosed, setClearingClosed] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [clearingAll, setClearingAll] = useState(false);
+  const [logError, setLogError] = useState('');
   const [copiedRoomId, setCopiedRoomId] = useState(null);
-
-  const closedLogsCount = history.filter((r) =>
-    ['COMPLETED', 'CANCELLED', 'CLOSED'].includes(r.status)
-  ).length;
 
   const handleCopyRoomId = async (e, idToCopy) => {
     e.stopPropagation();
@@ -143,19 +141,31 @@ const DashboardPage = () => {
 
   const handleConfirmDelete = async (e, idToDelete) => {
     e.stopPropagation();
+    setLogError('');
     setDeletingId(idToDelete);
-    await deleteRoomLog(idToDelete);
+    const res = await deleteRoomLog(idToDelete);
     setDeletingId(null);
     setConfirmDeleteId(null);
-    if (expandedRoomId === idToDelete) {
+    if (!res?.ok && res?.message) {
+      setLogError(res.message);
+    }
+    if (res?.ok && expandedRoomId === idToDelete) {
       setExpandedRoomId(null);
     }
   };
 
-  const handleClearClosed = async () => {
-    setClearingClosed(true);
-    await clearClosedRoomLogs();
-    setClearingClosed(false);
+  const handleConfirmClearAll = async () => {
+    setLogError('');
+    setClearingAll(true);
+    const res = await clearAllRoomLogs();
+    setClearingAll(false);
+    setConfirmClearAll(false);
+    if (!res?.ok && res?.message) {
+      setLogError(res.message);
+    } else if (res?.ok) {
+      setExpandedRoomId(null);
+      setConfirmDeleteId(null);
+    }
   };
 
   const handleAddFiles = useCallback((incoming) => {
@@ -479,18 +489,40 @@ const DashboardPage = () => {
               <p className="section-subtitle">One summary record per paired room</p>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-              {closedLogsCount >= 2 && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+              {history.length >= 2 && !confirmClearAll && (
                 <button
                   type="button"
                   className="btn-secondary"
-                  onClick={handleClearClosed}
-                  disabled={clearingClosed}
+                  onClick={() => setConfirmClearAll(true)}
                   style={{ padding: '0.42rem 0.8rem', fontSize: '0.74rem' }}
                 >
                   <Trash2 size={12} />
-                  <span>{clearingClosed ? 'Clearing…' : 'Clear Closed'}</span>
+                  <span>Clear All</span>
                 </button>
+              )}
+
+              {history.length >= 2 && confirmClearAll && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                  <button
+                    type="button"
+                    className="btn-danger"
+                    onClick={handleConfirmClearAll}
+                    disabled={clearingAll}
+                    style={{ padding: '0.38rem 0.75rem', fontSize: '0.74rem' }}
+                  >
+                    <span>{clearingAll ? 'Clearing…' : 'Confirm Clear'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => setConfirmClearAll(false)}
+                    disabled={clearingAll}
+                    style={{ padding: '0.38rem 0.72rem', fontSize: '0.74rem' }}
+                  >
+                    Cancel
+                  </button>
+                </div>
               )}
 
               <button
@@ -505,6 +537,8 @@ const DashboardPage = () => {
               </button>
             </div>
           </div>
+
+          {logError && <div className="alert-error">{logError}</div>}
 
           {history.length === 0 ? (
             <div
@@ -589,12 +623,12 @@ const DashboardPage = () => {
                           <button
                             type="button"
                             className="btn-secondary"
-                            disabled={isActiveRoom}
-                            title={isActiveRoom ? 'Close room first to delete' : 'Delete room log'}
+                            title="Delete room log"
                             aria-label={`Delete log for room ${roomItem.roomId}`}
                             onClick={(e) => {
                               e.stopPropagation();
-                              if (!isActiveRoom) setConfirmDeleteId(roomItem.roomId);
+                              setLogError('');
+                              setConfirmDeleteId(roomItem.roomId);
                             }}
                             style={{ padding: '0.32rem 0.48rem' }}
                           >
@@ -619,8 +653,10 @@ const DashboardPage = () => {
                         }}
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <span className="mono" style={{ fontSize: '0.73rem', color: '#991B1B', fontWeight: 600 }}>
-                          Remove this room log from your list?
+                        <span className="mono" style={{ fontSize: '0.72rem', color: '#991B1B', fontWeight: 600 }}>
+                          {isActiveRoom
+                            ? 'Removes log only — active room stays open'
+                            : 'Remove this room log from your list?'}
                         </span>
                         <div style={{ display: 'flex', gap: '0.4rem' }}>
                           <button

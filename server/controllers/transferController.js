@@ -8,10 +8,12 @@ import Friendship, { buildPairKey } from '../models/Friendship.js';
 import { generateUniqueRoomCode, hashRoomCode, normalizeRoomCode } from '../utils/roomCode.js';
 import {
   emitRoomLogDeleted,
+  emitRoomLogsCleared,
   emitRoomLogUpdated,
   markRoomActive,
   markRoomClosed,
   populateRoomLog,
+  pruneRoomLogIfEligible,
   recordRoomBatchOutcome,
 } from '../utils/roomLogHelper.js';
 import { isUserOnline } from '../utils/presenceStore.js';
@@ -487,16 +489,6 @@ export const getRoomLogs = async (req, res, next) => {
   }
 };
 
-const pruneIfAllDeleted = async (roomLog) => {
-  if (!roomLog) return;
-  const participants = [roomLog.host?.toString(), roomLog.guest?.toString()].filter(Boolean);
-  const deletedSet = new Set((roomLog.deletedBy || []).map((id) => id.toString()));
-  if (participants.length > 0 && participants.every((pId) => deletedSet.has(pId))) {
-    await RoomLog.deleteOne({ _id: roomLog._id });
-    await TransferLog.deleteMany({ parentSessionId: roomLog.roomId });
-  }
-};
-
 export const deleteRoomLog = async (req, res, next) => {
   try {
     const { sessionId } = req.params;
@@ -521,21 +513,13 @@ export const deleteRoomLog = async (req, res, next) => {
       });
     }
 
-    if (roomLog.status === 'WAITING' || roomLog.status === 'ACTIVE') {
-      return res.status(409).json({
-        success: false,
-        message: 'Close the active room before deleting its log',
-        errors: [],
-      });
-    }
-
     const updated = await RoomLog.findOneAndUpdate(
       { _id: roomLog._id },
       { $addToSet: { deletedBy: req.user.id } },
       { new: true }
     );
 
-    await pruneIfAllDeleted(updated);
+    await pruneRoomLogIfEligible(updated);
 
     const io = req.app.get('io');
     emitRoomLogDeleted(io, req.user.id, { roomId: sessionId });
@@ -550,39 +534,62 @@ export const deleteRoomLog = async (req, res, next) => {
   }
 };
 
-export const clearClosedRoomLogs = async (req, res, next) => {
+export const clearAllRoomLogs = async (req, res, next) => {
   try {
-    const closedLogs = await RoomLog.find({
+    const visibleLogs = await RoomLog.find({
       $or: [{ host: req.user.id }, { guest: req.user.id }],
-      status: { $in: ['COMPLETED', 'CANCELLED', 'CLOSED'] },
       deletedBy: { $ne: req.user.id },
-    });
+    }).select('_id roomId host guest status deletedBy');
 
-    const clearedIds = [];
-    for (const log of closedLogs) {
-      const updated = await RoomLog.findOneAndUpdate(
-        { _id: log._id },
-        { $addToSet: { deletedBy: req.user.id } },
-        { new: true }
+    const clearedIds = visibleLogs.map((log) => log.roomId);
+    const visibleObjectIds = visibleLogs.map((log) => log._id);
+
+    if (visibleObjectIds.length > 0) {
+      await RoomLog.updateMany(
+        { _id: { $in: visibleObjectIds } },
+        { $addToSet: { deletedBy: req.user.id } }
       );
-      clearedIds.push(log.roomId);
-      await pruneIfAllDeleted(updated);
+
+      const prunableRoomIds = [];
+      for (const log of visibleLogs) {
+        if (log.status === 'WAITING' || log.status === 'ACTIVE') {
+          continue;
+        }
+        const participants = [log.host?.toString(), log.guest?.toString()].filter(Boolean);
+        const deletedSet = new Set([
+          ...(log.deletedBy || []).map((id) => id.toString()),
+          req.user.id,
+        ]);
+        if (participants.length > 0 && participants.every((pId) => deletedSet.has(pId))) {
+          prunableRoomIds.push(log.roomId);
+        }
+      }
+
+      if (prunableRoomIds.length > 0) {
+        await RoomLog.deleteMany({
+          roomId: { $in: prunableRoomIds },
+          status: { $nin: ['WAITING', 'ACTIVE'] },
+        });
+        await TransferLog.deleteMany({ parentSessionId: { $in: prunableRoomIds } });
+      }
     }
 
     const io = req.app.get('io');
     if (clearedIds.length > 0) {
-      emitRoomLogDeleted(io, req.user.id, { roomIds: clearedIds });
+      emitRoomLogsCleared(io, req.user.id, { roomIds: clearedIds });
     }
 
     return res.status(200).json({
       success: true,
-      message: 'Closed room logs cleared',
+      message: 'Transfer logs cleared',
       clearedIds,
     });
   } catch (error) {
     return next(error);
   }
 };
+
+export const clearClosedRoomLogs = clearAllRoomLogs;
 
 export const getTransferBySessionId = async (req, res, next) => {
   try {
