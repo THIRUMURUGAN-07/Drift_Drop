@@ -27,7 +27,7 @@ import {
   sanitizeFileName,
   sendFilesOverChannel,
 } from '../utils/fileChunker.js';
-import { PeerConnectionManager } from '../utils/webrtc.js';
+import { PeerConnectionManager, fetchIceServersConfig } from '../utils/webrtc.js';
 
 const TransferContext = createContext(null);
 
@@ -73,6 +73,7 @@ export const TransferProvider = ({ children }) => {
   const [pausedBy, setPausedBy] = useState(null);
   const [connectionState, setConnectionState] = useState('');
   const [connectionRoute, setConnectionRoute] = useState('');
+  const [relayConfigured, setRelayConfigured] = useState(false);
   const [hashingState, setHashingState] = useState(null);
   const [progress, setProgress] = useState(null);
   const [verificationResults, setVerificationResults] = useState([]);
@@ -89,6 +90,7 @@ export const TransferProvider = ({ children }) => {
   const [logs, setLogs] = useState([]);
 
   const peerManagerRef = useRef(null);
+  const iceConfigRef = useRef(null);
   const dataChannelRef = useRef(null);
   const abortControllerRef = useRef(null);
   const receiverStreamRef = useRef(null);
@@ -174,6 +176,28 @@ export const TransferProvider = ({ children }) => {
     fetchHistory();
     fetchFriends();
   }, [fetchHistory, fetchFriends]);
+
+  useEffect(() => {
+    if (!token) {
+      iceConfigRef.current = null;
+      setRelayConfigured(false);
+      return;
+    }
+    let active = true;
+    fetchIceServersConfig()
+      .then((cfg) => {
+        if (!active || !cfg) return;
+        iceConfigRef.current = cfg;
+        setRelayConfigured(Boolean(cfg.relayConfigured));
+        if (peerManagerRef.current) {
+          peerManagerRef.current.updateIceServers(cfg.iceServers, cfg.relayConfigured);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [token]);
 
   // Global user-level Socket.IO listeners (Room Logs, Friends presence, Direct Invites)
   useEffect(() => {
@@ -604,6 +628,8 @@ export const TransferProvider = ({ children }) => {
         socket,
         sessionId: activeSessionId,
         isHost: isHostFlag,
+        iceServers: iceConfigRef.current?.iceServers || null,
+        relayConfigured: Boolean(iceConfigRef.current?.relayConfigured),
         onDiagnostic: (message, level) => {
           appendLog(message, level);
         },
@@ -621,9 +647,11 @@ export const TransferProvider = ({ children }) => {
             setWatchdogAlert('');
             setPeerStatus('Direct encrypted tunnel active');
           } else if (state === 'failed') {
-            if (stageRef.current === 'connecting_tunnel' || stageRef.current === 'streaming') {
+            if (stageRef.current === 'connecting_tunnel' || stageRef.current === 'streaming' || stageRef.current === 'ready') {
               setWatchdogAlert(
-                'Direct peer connection blocked by network/firewall — a relay server may be required'
+                iceConfigRef.current?.relayConfigured
+                  ? 'Connection lost on this network. Tap Retry Connection to reconnect.'
+                  : 'This network blocks direct connections. Try switching both devices to the same Wi-Fi, or configure a relay server in deployment settings.'
               );
             }
           }
@@ -1152,7 +1180,6 @@ export const TransferProvider = ({ children }) => {
     token,
     user?.id,
     user?.username,
-    transfer,
     ensurePeerManager,
     ensureLocalEcdhAndEmit,
     runOutgoingStream,
@@ -1280,6 +1307,10 @@ export const TransferProvider = ({ children }) => {
         aesKey,
       };
 
+      const cfg = await fetchIceServersConfig();
+      iceConfigRef.current = cfg;
+      setRelayConfigured(Boolean(cfg.relayConfigured));
+
       ensurePeerManager(createdSessionId, true);
       const socket = getSocket(token);
       socket.emit('join-room', { sessionId: createdSessionId, role: 'sender' });
@@ -1373,6 +1404,10 @@ export const TransferProvider = ({ children }) => {
           setTransfer(null);
           setStatus('READY');
         }
+
+        const cfg = await fetchIceServersConfig();
+        iceConfigRef.current = cfg;
+        setRelayConfigured(Boolean(cfg.relayConfigured));
 
         ensurePeerManager(targetSessionId, false);
 
@@ -1471,6 +1506,10 @@ export const TransferProvider = ({ children }) => {
     aesKeyRef.current = null;
     activeBatchRef.current = null;
     activePayloadRef.current = null;
+
+    const cfg = await fetchIceServersConfig();
+    iceConfigRef.current = cfg;
+    setRelayConfigured(Boolean(cfg.relayConfigured));
 
     ensurePeerManager(createdSessionId, true);
     getSocket(token).emit('join-room', { sessionId: createdSessionId, role: 'sender' });
@@ -1820,6 +1859,30 @@ export const TransferProvider = ({ children }) => {
     fetchHistory();
   };
 
+  const retryPeerConnection = async () => {
+    const activeId = sessionIdRef.current;
+    if (!activeId || !token) return;
+    setError('');
+    setWatchdogAlert('');
+    appendLog('Retrying peer connection…', 'info');
+
+    try {
+      const cfg = await fetchIceServersConfig(true);
+      iceConfigRef.current = cfg;
+      setRelayConfigured(Boolean(cfg.relayConfigured));
+
+      const manager = ensurePeerManager(activeId, isHostRef.current);
+      manager.updateIceServers(cfg.iceServers, cfg.relayConfigured);
+      if (isHostRef.current) {
+        await manager.initiateOffer({ iceRestart: true });
+      } else {
+        manager.requestRenegotiation({ iceRestart: true });
+      }
+    } catch (err) {
+      setWatchdogAlert(err?.message || 'Unable to retry connection right now');
+    }
+  };
+
   const clearLeftRoomGuard = useCallback((targetId) => {
     if (!targetId || intentionallyLeftRef.current === targetId) {
       intentionallyLeftRef.current = null;
@@ -1864,6 +1927,8 @@ export const TransferProvider = ({ children }) => {
         pausedBy,
         connectionState,
         connectionRoute,
+        relayConfigured,
+        retryPeerConnection,
         hashingState,
         progress,
         verificationResults,

@@ -6,7 +6,6 @@ const roomSchema = new mongoose.Schema(
       type: String,
       required: true,
       unique: true,
-      index: true,
     },
     connectionMode: {
       type: String,

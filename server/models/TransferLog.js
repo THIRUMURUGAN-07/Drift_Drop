@@ -37,7 +37,6 @@ const transferLogSchema = new mongoose.Schema(
       type: String,
       required: true,
       unique: true,
-      index: true,
     },
     parentSessionId: {
       type: String,

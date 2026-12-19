@@ -34,14 +34,18 @@ export const emitRoomLogUpdated = async (io, roomId) => {
   const guestId = populated.guest?._id?.toString() || populated.guest?.toString();
   const deletedSet = new Set((populated.deletedBy || []).map((id) => id.toString()));
 
+  // Strip private deletedBy array before broadcasting to participants
+  const publicPayload = populated.toObject();
+  delete publicPayload.deletedBy;
+
   if (hostId && !deletedSet.has(hostId)) {
-    io.to(`user:${hostId}`).emit('room-log-updated', { roomLog: populated });
+    io.to(`user:${hostId}`).emit('room-log-updated', { roomLog: publicPayload });
   }
   if (guestId && guestId !== hostId && !deletedSet.has(guestId)) {
-    io.to(`user:${guestId}`).emit('room-log-updated', { roomLog: populated });
+    io.to(`user:${guestId}`).emit('room-log-updated', { roomLog: publicPayload });
   }
 
-  return populated;
+  return publicPayload;
 };
 
 export const emitRoomLogDeleted = (io, userId, payload) => {

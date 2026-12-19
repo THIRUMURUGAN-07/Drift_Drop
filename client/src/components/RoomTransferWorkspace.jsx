@@ -20,6 +20,8 @@ const RoomTransferWorkspace = ({ targetSessionId }) => {
     pausedBy,
     connectionState,
     connectionRoute,
+    relayConfigured,
+    retryPeerConnection,
     hashingState,
     progress,
     verificationResults,
@@ -168,6 +170,8 @@ const RoomTransferWorkspace = ({ targetSessionId }) => {
           onPause={pauseActiveTransfer}
           onResume={resumeActiveTransfer}
           onCancel={cancelActiveTransfer}
+          onRetryConnection={retryPeerConnection}
+          relayConfigured={relayConfigured}
           watchdogAlert={watchdogAlert}
           logs={logs}
         />

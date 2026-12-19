@@ -94,6 +94,8 @@ const DashboardPage = () => {
     pausedBy,
     connectionState,
     connectionRoute,
+    relayConfigured,
+    retryPeerConnection,
     hashingState,
     progress,
     verificationResults,
@@ -459,6 +461,8 @@ const DashboardPage = () => {
                   onPause={pauseActiveTransfer}
                   onResume={resumeActiveTransfer}
                   onCancel={cancelActiveTransfer}
+                  onRetryConnection={retryPeerConnection}
+                  relayConfigured={relayConfigured}
                   watchdogAlert={watchdogAlert}
                   logs={logs}
                 />

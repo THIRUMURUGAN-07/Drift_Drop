@@ -4,6 +4,7 @@ import {
   createRoomBatch,
   createTransferSession,
   deleteRoomLog,
+  getIceServersConfig,
   getRoomLogs,
   getTransferBySessionId,
   updateBatchStatus,
@@ -24,6 +25,7 @@ const router = express.Router();
 router.use(protect);
 
 router.post('/', createTransferValidator, validateRequest, createTransferSession);
+router.get('/ice-servers', getIceServersConfig);
 router.post('/:sessionId/batch', createBatchValidator, validateRequest, createRoomBatch);
 router.get('/', getRoomLogs);
 router.delete('/clear', clearAllRoomLogs);

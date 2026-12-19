@@ -34,9 +34,18 @@ const buildPacketIv = (ivBase, packetIndex) => {
   return iv;
 };
 
+const initWasmHasher = async () => {
+  try {
+    const hasher = await createSHA256();
+    hasher.init();
+    return hasher;
+  } catch {
+    throw new Error('Unable to initialize integrity verifier in this browser');
+  }
+};
+
 const hashFileInWorker = async (id, file) => {
-  const hasher = await createSHA256();
-  hasher.init();
+  const hasher = await initWasmHasher();
 
   let offset = 0;
   let lastProgress = -1;
@@ -61,9 +70,11 @@ const startSenderFileInWorker = async ({ id, file, chunkSize }) => {
   if (!senderAesKey) {
     throw new Error('Sender encryption key not initialized in worker');
   }
+  if (!file || file.size <= 0) {
+    throw new Error('Empty (0 B) files cannot be transferred');
+  }
 
-  const hasher = await createSHA256();
-  hasher.init();
+  const hasher = await initWasmHasher();
 
   const ivBase = self.crypto.getRandomValues(new Uint8Array(8));
   const alignedBlockBytes = Math.max(
@@ -249,7 +260,10 @@ const decryptBatchInWorker = async ({ id, packetBuffers }) => {
     }
 
     const packetIndex = new DataView(frame.buffer, frame.byteOffset, 4).getUint32(0, false);
-    if (packetIndex !== receiverExpectedIndex) {
+    if (
+      packetIndex !== receiverExpectedIndex ||
+      (receiverExpectedPackets !== null && packetIndex >= receiverExpectedPackets)
+    ) {
       throw new Error(
         `Packet ordering error: expected packet ${receiverExpectedIndex}, received ${packetIndex}`
       );
@@ -335,8 +349,7 @@ self.onmessage = async (event) => {
     }
 
     if (type === 'START_RECEIVER_FILE') {
-      receiverHasher = await createSHA256();
-      receiverHasher.init();
+      receiverHasher = await initWasmHasher();
       receiverExpectedIndex = 0;
       receiverReceivedBytes = 0;
       receiverExpectedHash = String(payload.sha256Hash || '').toLowerCase();

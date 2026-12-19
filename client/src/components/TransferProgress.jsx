@@ -35,6 +35,8 @@ const TransferProgress = ({
   onPause,
   onResume,
   onCancel,
+  onRetryConnection,
+  relayConfigured,
   watchdogAlert,
   logs = [],
 }) => {
@@ -198,9 +200,30 @@ const TransferProgress = ({
       </div>
 
       {watchdogAlert && (
-        <div className="alert-error" style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-          <AlertTriangle size={16} style={{ flexShrink: 0 }} />
-          <span>{watchdogAlert}</span>
+        <div
+          className="alert-error"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '0.75rem',
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', minWidth: 0, flex: 1 }}>
+            <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+            <span>{watchdogAlert}</span>
+          </div>
+          {onRetryConnection && (
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={onRetryConnection}
+              style={{ padding: '0.35rem 0.85rem', fontSize: '0.76rem', flexShrink: 0 }}
+            >
+              Retry Connection
+            </button>
+          )}
         </div>
       )}
 
@@ -228,11 +251,28 @@ const TransferProgress = ({
 
         <div className="metric-box">
           <div className="metric-label">Elapsed / ETA</div>
-          <div className="metric-value">
-            {formatDuration(progress?.elapsedSeconds)} / {isPaused ? '--:--' : formatDuration(progress?.etaSeconds)}
+          <div
+            className="metric-value"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.1rem',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <span>{formatDuration(progress?.elapsedSeconds)}</span>
+            <span style={{ fontSize: '0.74rem', color: '#4E4B4B', fontWeight: 600 }}>
+              ETA {isPaused ? '--:--' : formatDuration(progress?.etaSeconds)}
+            </span>
           </div>
         </div>
       </div>
+
+      {relayConfigured === false && !connectionRoute && isRoomReadyIdle && (
+        <p className="mono" style={{ fontSize: '0.7rem', color: '#4E4B4B' }}>
+          TIP: For best results across separate mobile networks, keep both devices on the same Wi-Fi or configure a relay server in deployment settings.
+        </p>
+      )}
 
       {progress?.storageMode && direction === 'incoming' && (
         <p className="mono" style={{ fontSize: '0.75rem', color: '#4E4B4B' }}>

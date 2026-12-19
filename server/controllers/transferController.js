@@ -17,6 +17,7 @@ import {
   recordRoomBatchOutcome,
 } from '../utils/roomLogHelper.js';
 import { isUserOnline } from '../utils/presenceStore.js';
+import { buildIceServersConfig } from '../utils/iceServers.js';
 
 const ROOM_CODE_TTL_MS = 20 * 60 * 1000; // 20 minutes
 
@@ -468,6 +469,14 @@ export const respondDirectFriendInvite = async (req, res, next) => {
   }
 };
 
+export const getIceServersConfig = async (req, res) => {
+  const config = buildIceServersConfig();
+  return res.status(200).json({
+    success: true,
+    ...config,
+  });
+};
+
 export const getRoomLogs = async (req, res, next) => {
   try {
     const roomLogs = await populateRoomLog(
@@ -475,6 +484,7 @@ export const getRoomLogs = async (req, res, next) => {
         $or: [{ host: req.user.id }, { guest: req.user.id }],
         deletedBy: { $ne: req.user.id },
       })
+        .select('-deletedBy')
         .sort({ lastActivityAt: -1 })
         .limit(30)
     );

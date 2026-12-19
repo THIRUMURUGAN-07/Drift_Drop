@@ -100,6 +100,20 @@ const broadcastPresenceToFriends = async (io, userId, username, isOnline) => {
 const registerSignalingHandler = (io) => {
   // Canonical room map keyed by sessionId
   const activeRooms = new Map();
+  const ROOM_IDLE_TTL_MS = 60 * 60 * 1000; // 1 hour
+
+  // Garbage-collect abandoned in-memory rooms with no connected sockets
+  const gcInterval = setInterval(() => {
+    const cutoff = Date.now() - ROOM_IDLE_TTL_MS;
+    for (const [roomKey, entry] of activeRooms.entries()) {
+      if (!entry.hostSocketId && !entry.guestSocketId && (entry.lastTouchedAt || 0) < cutoff) {
+        activeRooms.delete(roomKey);
+      }
+    }
+  }, 10 * 60 * 1000);
+  if (typeof gcInterval.unref === 'function') {
+    gcInterval.unref();
+  }
 
   io.use(async (socket, next) => {
     try {
@@ -112,6 +126,9 @@ const registerSignalingHandler = (io) => {
       const user = await User.findById(decoded.id).select('-password -__v');
       if (!user) {
         return next(new Error('Authentication error: user not found'));
+      }
+      if (!user.isEmailVerified) {
+        return next(new Error('Authentication error: account email not verified'));
       }
 
       socket.user = {
@@ -179,9 +196,12 @@ const registerSignalingHandler = (io) => {
           guestSocketId: null,
           connectionMode: roomDoc.connectionMode || 'QR_LINK',
           activeBatch: null,
+          lastTouchedAt: Date.now(),
         };
         activeRooms.set(sessionId, room);
       }
+
+      room.lastTouchedAt = Date.now();
 
       const isHost = socket.user.id === room.hostId;
       const isGuest = Boolean(room.guestId && socket.user.id === room.guestId);
@@ -258,9 +278,12 @@ const registerSignalingHandler = (io) => {
             guestSocketId: null,
             connectionMode: roomDoc.connectionMode || 'QR_LINK',
             activeBatch: null,
+            lastTouchedAt: Date.now(),
           };
           activeRooms.set(sessionId, room);
         }
+
+        room.lastTouchedAt = Date.now();
 
         if (role === 'sender') {
           if (hostId !== socket.user.id) {

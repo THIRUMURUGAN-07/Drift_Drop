@@ -438,6 +438,10 @@ export const sendFilesOverChannel = async ({
       const safeName = sanitizeFileName(file.name);
       const fileId = `${batchId}-${fileIndex}`;
 
+      if (!file || file.size <= 0) {
+        throw new Error(`Empty (0 B) file "${safeName}" cannot be transferred`);
+      }
+
       if (signal?.aborted || dataChannel.readyState !== 'open') {
         if (dataChannel.readyState === 'open') {
           safeSendControl(dataChannel, { type: 'TRANSFER_ABORT', batchId, reason: 'Cancelled by peer' });
@@ -602,6 +606,33 @@ export const sendFilesOverChannel = async ({
   }
 };
 
+const deduplicateFileName = (rawName, usedNames) => {
+  const safe = sanitizeFileName(rawName);
+  const lowerKey = safe.toLowerCase();
+  if (!usedNames.has(lowerKey)) {
+    usedNames.add(lowerKey);
+    return safe;
+  }
+
+  const dotIdx = safe.lastIndexOf('.');
+  const base = dotIdx > 0 ? safe.slice(0, dotIdx) : safe;
+  const ext = dotIdx > 0 ? safe.slice(dotIdx) : '';
+
+  let counter = 1;
+  while (counter < 10000) {
+    const candidate = `${base} (${counter})${ext}`;
+    const key = candidate.toLowerCase();
+    if (!usedNames.has(key)) {
+      usedNames.add(key);
+      return candidate;
+    }
+    counter += 1;
+  }
+  const fallback = `${base}-${Date.now()}${ext}`;
+  usedNames.add(fallback.toLowerCase());
+  return fallback;
+};
+
 export const prepareDiskWriters = async (files) => {
   const writers = new Map();
 
@@ -621,11 +652,12 @@ export const prepareDiskWriters = async (files) => {
 
   if (files.length > 1 && typeof window.showDirectoryPicker === 'function') {
     const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+    const usedNames = new Set();
     for (let i = 0; i < files.length; i += 1) {
-      const safeName = sanitizeFileName(files[i].fileName);
-      const fileHandle = await dirHandle.getFileHandle(safeName, { create: true });
+      const uniqueName = deduplicateFileName(files[i].fileName, usedNames);
+      const fileHandle = await dirHandle.getFileHandle(uniqueName, { create: true });
       const writable = await fileHandle.createWritable();
-      writers.set(i, { mode: 'fsa', writable, fileName: safeName });
+      writers.set(i, { mode: 'fsa', writable, fileName: uniqueName });
     }
     return writers;
   }
@@ -633,16 +665,52 @@ export const prepareDiskWriters = async (files) => {
   return writers;
 };
 
-const triggerBlobDownload = (chunks, fileName, mimeType) => {
-  const blob = new Blob(chunks, { type: mimeType || 'application/octet-stream' });
+const openOpfsTempWriter = async (fileName) => {
+  try {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.storage ||
+      typeof navigator.storage.getDirectory !== 'function'
+    ) {
+      return null;
+    }
+    const root = await navigator.storage.getDirectory();
+    const tempKey = `dd_${Date.now()}_${Math.random().toString(36).slice(2, 8)}_${sanitizeFileName(fileName)}`;
+    const fileHandle = await root.getFileHandle(tempKey, { create: true });
+    if (typeof fileHandle.createWritable !== 'function') {
+      return null;
+    }
+    const writable = await fileHandle.createWritable();
+    return { root, tempKey, fileHandle, writable };
+  } catch {
+    return null;
+  }
+};
+
+const cleanupOpfsEntry = async (opfs) => {
+  if (!opfs?.root || !opfs?.tempKey) return;
+  try {
+    await opfs.root.removeEntry(opfs.tempKey);
+  } catch {
+    // Ignore if already removed
+  }
+};
+
+const triggerBlobDownload = (blobOrChunks, fileName, mimeType) => {
+  const blob =
+    blobOrChunks instanceof Blob
+      ? blobOrChunks
+      : new Blob(blobOrChunks, { type: mimeType || 'application/octet-stream' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
   link.download = sanitizeFileName(fileName);
+  link.rel = 'noopener';
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  // Keep URL alive 60s so slow mobile browsers finish handing off the download
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
 };
 
 /**
@@ -679,6 +747,7 @@ export const attachReceiverStream = ({
 
   let activeFile = null;
   let activeWriter = null;
+  let activeOpfs = null;
   let activeFallbackChunks = null;
   let stagingBuffer = null;
   let stagingOffset = 0;
@@ -772,6 +841,10 @@ export const attachReceiverStream = ({
       await activeWriter.abort().catch(() => {});
       activeWriter = null;
     }
+    if (activeOpfs) {
+      await cleanupOpfsEntry(activeOpfs);
+      activeOpfs = null;
+    }
     if (preopenedWriters) {
       for (const entry of preopenedWriters.values()) {
         if (entry?.writable) {
@@ -837,6 +910,7 @@ export const attachReceiverStream = ({
       const preset = preopenedWriters?.get(control.fileIndex);
       if (preset?.mode === 'fsa') {
         activeWriter = preset.writable;
+        activeOpfs = null;
         activeFallbackChunks = null;
         lastStorageMode = 'disk-stream';
         const batchSize =
@@ -847,10 +921,27 @@ export const attachReceiverStream = ({
           stagingBuffer = new Uint8Array(batchSize);
         }
       } else {
-        activeWriter = null;
-        stagingBuffer = null;
-        activeFallbackChunks = [];
-        lastStorageMode = 'blob-fallback';
+        // Mobile / non-picker fallback: try disk-backed OPFS first to avoid RAM exhaustion
+        const opfs = await openOpfsTempWriter(activeFile.fileName);
+        if (opfs) {
+          activeWriter = opfs.writable;
+          activeOpfs = opfs;
+          activeFallbackChunks = null;
+          lastStorageMode = 'disk-stream';
+          const batchSize =
+            activeFile.fileSize > RECEIVER_LARGE_FILE_THRESHOLD
+              ? RECEIVER_LARGE_WRITE_BYTES
+              : RECEIVER_STANDARD_WRITE_BYTES;
+          if (!stagingBuffer || stagingBuffer.byteLength !== batchSize) {
+            stagingBuffer = new Uint8Array(batchSize);
+          }
+        } else {
+          activeWriter = null;
+          activeOpfs = null;
+          stagingBuffer = null;
+          activeFallbackChunks = [];
+          lastStorageMode = 'blob-fallback';
+        }
       }
       return;
     }
@@ -898,7 +989,17 @@ export const attachReceiverStream = ({
         throw new Error(failureDetail);
       }
 
-      if (activeWriter) {
+      if (activeOpfs) {
+        await activeWriter.close();
+        const savedFile = await activeOpfs.fileHandle.getFile();
+        triggerBlobDownload(savedFile, activeFile.fileName, activeFile.mimeType);
+        const opfsToRemove = activeOpfs;
+        activeOpfs = null;
+        activeWriter = null;
+        setTimeout(() => {
+          cleanupOpfsEntry(opfsToRemove);
+        }, 65000);
+      } else if (activeWriter) {
         await activeWriter.close();
         preopenedWriters?.delete(activeFile.fileIndex);
       } else if (activeFallbackChunks) {
@@ -922,6 +1023,7 @@ export const attachReceiverStream = ({
 
       activeFile = null;
       activeWriter = null;
+      activeOpfs = null;
       activeFallbackChunks = null;
       stagingOffset = 0;
       return;

@@ -1,10 +1,20 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Check, Copy, KeyRound, Lock, Radio, X } from 'lucide-react';
 
 const QrShareModal = ({ shareUrl, roomCode, sessionId, peerStatus, onClose }) => {
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        onClose?.();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   if (!shareUrl && !roomCode) return null;
 
@@ -29,8 +39,14 @@ const QrShareModal = ({ shareUrl, roomCode, sessionId, peerStatus, onClose }) =>
   };
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Encrypted Share Session">
-      <div className="modal-card">
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Encrypted Share Session"
+      onClick={onClose}
+    >
+      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="section-header" style={{ marginBottom: '0.75rem' }}>
           <div>
             <h3 className="section-title">Share Encrypted P2P Session</h3>

@@ -28,7 +28,15 @@ export class TransferWorkerClient {
     };
 
     this.worker.onerror = (err) => {
-      const error = new Error(err?.message || 'Transfer crypto worker crashed');
+      const error = new Error(err?.message || 'Transfer worker encountered an error');
+      for (const entry of this.pending.values()) {
+        entry.reject(error);
+      }
+      this.pending.clear();
+    };
+
+    this.worker.onmessageerror = () => {
+      const error = new Error('Transfer worker message serialization failed');
       for (const entry of this.pending.values()) {
         entry.reject(error);
       }

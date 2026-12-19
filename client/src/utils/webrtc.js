@@ -1,9 +1,13 @@
+import api from '../services/api.js';
 import { BUFFER_LOW_WATER_MARK } from './fileChunker.js';
 
 const DEFAULT_STUN_URLS = [
   'stun:stun.l.google.com:19302',
   'stun:stun1.l.google.com:19302',
 ];
+
+let cachedIceConfig = null;
+let cachedIceExpiresAt = 0;
 
 export const getIceServers = () => {
   const iceServers = [];
@@ -42,6 +46,72 @@ export const getIceServers = () => {
   return iceServers;
 };
 
+const sanitizeIceServersArray = (list) => {
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((entry) => {
+      if (!entry || !entry.urls) return null;
+      const urls = (Array.isArray(entry.urls) ? entry.urls : [entry.urls])
+        .map((u) => (typeof u === 'string' ? u.trim() : ''))
+        .filter(
+          (u) =>
+            u.startsWith('stun:') ||
+            u.startsWith('stuns:') ||
+            u.startsWith('turn:') ||
+            u.startsWith('turns:')
+        );
+      if (urls.length === 0) return null;
+      const clean = { urls };
+      if (entry.username) clean.username = String(entry.username);
+      if (entry.credential) clean.credential = String(entry.credential);
+      return clean;
+    })
+    .filter(Boolean);
+};
+
+export const fetchIceServersConfig = async (forceRefresh = false) => {
+  if (!forceRefresh && cachedIceConfig && Date.now() < cachedIceExpiresAt - 60000) {
+    return cachedIceConfig;
+  }
+
+  try {
+    const { data } = await api.get('/transfers/ice-servers');
+    const serverList = sanitizeIceServersArray(data?.iceServers);
+    const hasServerRelay = Boolean(data?.relayConfigured);
+
+    let finalServers = serverList.length > 0 ? serverList : getIceServers();
+    let relayConfigured = hasServerRelay;
+
+    // Fallback to client env TURN overrides ONLY when backend supplies no relay
+    if (!hasServerRelay) {
+      const clientFallback = sanitizeIceServersArray(getIceServers());
+      const clientHasTurn = clientFallback.some((entry) =>
+        entry.urls.some((u) => u.startsWith('turn:') || u.startsWith('turns:'))
+      );
+      if (clientHasTurn) {
+        finalServers = clientFallback;
+        relayConfigured = true;
+      }
+    }
+
+    const ttlMs = Number.isFinite(data?.ttl) ? data.ttl * 1000 : 3600 * 1000;
+    cachedIceConfig = { iceServers: finalServers, relayConfigured };
+    cachedIceExpiresAt = Number.isFinite(data?.expiresAt) ? data.expiresAt : Date.now() + ttlMs;
+    return cachedIceConfig;
+  } catch {
+    const fallback = sanitizeIceServersArray(getIceServers());
+    const hasTurn = fallback.some((entry) =>
+      entry.urls.some((u) => u.startsWith('turn:') || u.startsWith('turns:'))
+    );
+    cachedIceConfig = {
+      iceServers: fallback.length > 0 ? fallback : [{ urls: DEFAULT_STUN_URLS }],
+      relayConfigured: hasTurn,
+    };
+    cachedIceExpiresAt = Date.now() + 60 * 1000;
+    return cachedIceConfig;
+  }
+};
+
 /**
  * Manages one persistent RTCPeerConnection + one bidirectional RTCDataChannel ('drift-data')
  * per room. Host is always the offerer; Guest is always the answerer.
@@ -51,6 +121,8 @@ export class PeerConnectionManager {
     socket,
     sessionId,
     isHost = false,
+    iceServers = null,
+    relayConfigured = false,
     onDataChannel,
     onMessage,
     onStateChange,
@@ -63,6 +135,8 @@ export class PeerConnectionManager {
     this.socket = socket;
     this.sessionId = sessionId;
     this.isHost = Boolean(isHost);
+    this.customIceServers = sanitizeIceServersArray(iceServers);
+    this.relayConfigured = Boolean(relayConfigured);
     this.onDataChannel = onDataChannel;
     this.onMessage = onMessage;
     this.onStateChange = onStateChange;
@@ -79,6 +153,8 @@ export class PeerConnectionManager {
     this.makingOffer = false;
     this.destroyed = false;
     this.peerMaxMessageSize = null;
+    this._disconnectGraceTimer = null;
+    this._disconnectRestartAttempted = false;
 
     this.handshakeState = {
       offerSent: false,
@@ -100,13 +176,28 @@ export class PeerConnectionManager {
     }
   }
 
+  _clearDisconnectTimer() {
+    if (this._disconnectGraceTimer) {
+      clearTimeout(this._disconnectGraceTimer);
+      this._disconnectGraceTimer = null;
+    }
+  }
+
   _createPeerConnection() {
     this.remoteDescSet = false;
     this.pendingCandidates = [];
+    this._clearDisconnectTimer();
 
-    const iceServers = getIceServers();
+    const fallbackServers = cachedIceConfig?.iceServers || getIceServers();
+    const iceServers =
+      this.customIceServers && this.customIceServers.length > 0
+        ? this.customIceServers
+        : fallbackServers;
+
     this.pc = new RTCPeerConnection({
       iceServers,
+      iceTransportPolicy: 'all',
+      bundlePolicy: 'max-bundle',
       iceCandidatePoolSize: 4,
     });
 
@@ -135,6 +226,31 @@ export class PeerConnectionManager {
       if (!this.pc || this.destroyed) return;
       const iceState = this.pc.iceConnectionState;
       this.handshakeState.iceState = iceState;
+
+      if (iceState === 'connected' || iceState === 'completed') {
+        this._clearDisconnectTimer();
+        this._disconnectRestartAttempted = false;
+      } else if (iceState === 'disconnected') {
+        // Mobile 5G handoffs often fire transient 'disconnected' — wait 7s before one auto restart
+        if (!this._disconnectGraceTimer && !this._disconnectRestartAttempted) {
+          this._disconnectGraceTimer = setTimeout(() => {
+            this._disconnectGraceTimer = null;
+            if (this.destroyed || !this.pc) return;
+            if (this.pc.iceConnectionState === 'disconnected') {
+              this._disconnectRestartAttempted = true;
+              this._emitDiagnostic('Network interrupted — attempting automatic reconnect');
+              if (this.isHost) {
+                this.initiateOffer({ iceRestart: true }).catch(() => {});
+              } else {
+                this.requestRenegotiation({ iceRestart: true });
+              }
+            }
+          }, 7000);
+        }
+      } else if (iceState === 'failed' || iceState === 'closed') {
+        this._clearDisconnectTimer();
+      }
+
       if (this.onIceStateChange) {
         this.onIceStateChange(iceState);
       }
@@ -334,6 +450,7 @@ export class PeerConnectionManager {
   }
 
   _recreatePeerConnectionOnly() {
+    this._clearDisconnectTimer();
     try {
       if (this.dataChannel) {
         this.dataChannel.onopen = null;
@@ -395,7 +512,8 @@ export class PeerConnectionManager {
         for (const report of stats.values()) {
           if (
             report.type === 'candidate-pair' &&
-            (report.selected || (report.nominated && report.state === 'succeeded'))
+            (report.selected === true ||
+              (report.nominated && report.state === 'succeeded'))
           ) {
             selectedPair = report;
             break;
@@ -407,8 +525,8 @@ export class PeerConnectionManager {
 
       const local = stats.get(selectedPair.localCandidateId);
       const remote = stats.get(selectedPair.remoteCandidateId);
-      const localType = local?.candidateType || '';
-      const remoteType = remote?.candidateType || '';
+      const localType = local?.candidateType || local?.type || '';
+      const remoteType = remote?.candidateType || remote?.type || '';
 
       let route = 'Direct Internet';
       if (localType === 'relay' || remoteType === 'relay') {
@@ -506,8 +624,29 @@ export class PeerConnectionManager {
     this._emitDiagnostic('Requested peer handshake refresh');
   }
 
+  updateIceServers(servers, relayConfigured = false) {
+    const clean = sanitizeIceServersArray(servers);
+    if (clean.length > 0) {
+      this.customIceServers = clean;
+      this.relayConfigured = Boolean(relayConfigured);
+      if (this.pc && typeof this.pc.setConfiguration === 'function') {
+        try {
+          this.pc.setConfiguration({
+            iceServers: clean,
+            iceTransportPolicy: 'all',
+            bundlePolicy: 'max-bundle',
+            iceCandidatePoolSize: 4,
+          });
+        } catch {
+          // Will apply on next peer connection creation/recreate
+        }
+      }
+    }
+  }
+
   destroy() {
     this.destroyed = true;
+    this._clearDisconnectTimer();
     if (this.socket) {
       if (this._onOffer) this.socket.off('offer', this._onOffer);
       if (this._onAnswer) this.socket.off('answer', this._onAnswer);

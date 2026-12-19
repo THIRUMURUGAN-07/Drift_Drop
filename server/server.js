@@ -3,6 +3,7 @@ import dotenv from 'dotenv';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
+import mongoose from 'mongoose';
 import { Server } from 'socket.io';
 import connectDB from './config/db.js';
 import authRoutes from './routes/authRoutes.js';
@@ -19,7 +20,7 @@ const app = express();
 app.set('trust proxy', 1);
 const httpServer = http.createServer(app);
 
-const clientOrigin = process.env.CLIENT_URL || 'http://localhost:5173';
+const clientOrigin = (process.env.CLIENT_URL || 'http://localhost:5173').trim().replace(/\/+$/, '');
 
 // Security & CORS middlewares (Control plane only; no file buffers touch this server)
 app.use(
@@ -111,6 +112,20 @@ const startServer = async () => {
     console.log(`Drift Drop control server running on port ${PORT}`);
   });
 };
+
+const shutdown = (signal) => {
+  console.log(`Received ${signal} — shutting down gracefully`);
+  io.close(() => {
+    httpServer.close(async () => {
+      await mongoose.connection.close().catch(() => {});
+      process.exit(0);
+    });
+  });
+  setTimeout(() => process.exit(1), 8000).unref?.();
+};
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
 
 startServer();
 
