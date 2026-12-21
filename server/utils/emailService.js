@@ -1,26 +1,42 @@
 const OTP_TTL_MINUTES = 10;
 
+const EMAIL_REGEX = /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/;
+
+const stripMatchingQuotes = (value) => {
+  let result = String(value ?? '').trim();
+  while (
+    result.length >= 2 &&
+    ((result.startsWith('"') && result.endsWith('"')) ||
+      (result.startsWith("'") && result.endsWith("'")))
+  ) {
+    result = result.slice(1, -1).trim();
+  }
+  return result;
+};
+
 export const parseSenderAddress = (rawFrom) => {
-  const fallbackEmail = (process.env.SMTP_USER || 'no-reply@driftdrop.app').trim();
   const fallbackName = 'Drift Drop';
-  const cleaned = String(rawFrom || '').trim().replace(/^["']|["']$/g, '');
+  const cleaned = stripMatchingQuotes(rawFrom);
 
   if (!cleaned) {
-    return { name: fallbackName, email: fallbackEmail };
+    return null;
   }
 
-  const angleMatch = cleaned.match(/^([^<>]*?)\s*<\s*([^<>\s]+@[^<>\s]+)\s*>$/);
+  const angleMatch = cleaned.match(/^([^<>]*?)\s*<\s*([^<>]+)\s*>$/);
   if (angleMatch) {
-    const parsedName = angleMatch[1].trim().replace(/^["']|["']$/g, '') || fallbackName;
-    const parsedEmail = angleMatch[2].trim();
+    const parsedName = stripMatchingQuotes(angleMatch[1]) || fallbackName;
+    const parsedEmail = stripMatchingQuotes(angleMatch[2]);
+    if (!EMAIL_REGEX.test(parsedEmail)) {
+      return null;
+    }
     return { name: parsedName, email: parsedEmail };
   }
 
-  if (/^[^\s<>]+@[^\s<>]+$/.test(cleaned)) {
+  if (EMAIL_REGEX.test(cleaned)) {
     return { name: fallbackName, email: cleaned };
   }
 
-  return { name: fallbackName, email: fallbackEmail };
+  return null;
 };
 
 export const resolveActiveProvider = () => {
@@ -71,6 +87,7 @@ const buildOtpEmailContent = ({ username, otp }) => {
 
 const sendViaBrevo = async ({ sender, to, subject, textContent, htmlContent }) => {
   const apiKey = (process.env.BREVO_API_KEY || '').trim();
+  console.info(`Dispatching Brevo email with sender: ${sender.email}`);
   const response = await fetch('https://api.brevo.com/v3/smtp/email', {
     method: 'POST',
     signal: AbortSignal.timeout(10000),
@@ -177,12 +194,6 @@ const sendViaSmtp = async ({ sender, to, subject, textContent, htmlContent }) =>
 export const sendVerificationOtpEmail = async ({ to, username, otp }) => {
   const provider = resolveActiveProvider();
   const isProd = process.env.NODE_ENV === 'production';
-  const sender = parseSenderAddress(process.env.EMAIL_FROM);
-  const { subject, textContent, htmlContent } = buildOtpEmailContent({ username, otp });
-
-  if (sender.email && to && sender.email.toLowerCase() === String(to).toLowerCase()) {
-    console.warn('Email warning: sender and recipient address match (some mail providers suppress self-send mail).');
-  }
 
   if (provider === 'none') {
     if (!isProd) {
@@ -194,6 +205,20 @@ export const sendVerificationOtpEmail = async ({ to, username, otp }) => {
     throw err;
   }
 
+  const sender = parseSenderAddress(process.env.EMAIL_FROM);
+  if (!sender) {
+    console.error('Email configuration error: EMAIL_FROM is missing or not a valid email address.');
+    const err = new Error('Server EMAIL_FROM is not configured with a valid verified sender.');
+    err.statusCode = 503;
+    throw err;
+  }
+
+  const { subject, textContent, htmlContent } = buildOtpEmailContent({ username, otp });
+
+  if (sender.email && to && sender.email.toLowerCase() === String(to).toLowerCase()) {
+    console.warn('Email warning: sender and recipient address match (some mail providers suppress self-send mail).');
+  }
+
   try {
     let result;
     if (provider === 'brevo') {
@@ -203,11 +228,11 @@ export const sendVerificationOtpEmail = async ({ to, username, otp }) => {
     } else {
       result = await sendViaSmtp({ sender, to, subject, textContent, htmlContent });
     }
-    console.info(`Verification email dispatched via ${result.provider} (id: ${result.messageId})`);
+    console.info(`Verification email dispatched via ${result.provider} from ${sender.email} (id: ${result.messageId})`);
     return result;
   } catch (err) {
     const safeStatus = err?.httpStatus || err?.code || 'unknown';
-    console.error(`Verification email failed via ${provider} (${safeStatus}): ${err?.message || 'delivery error'}`);
+    console.error(`Verification email failed via ${provider} (sender: ${sender.email}, status: ${safeStatus}): ${err?.message || 'delivery error'}`);
     const deliveryErr = new Error(
       'Unable to deliver verification code right now. Please retry or use Continue with Google.'
     );
