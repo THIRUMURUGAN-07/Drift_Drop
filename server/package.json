@@ -28,6 +28,7 @@
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^9.13.5",
+    "nodemailer": "^10.6.8",
     "socket.io": "^4.8.1",
     "uuid": "^11.1.0"
   },
