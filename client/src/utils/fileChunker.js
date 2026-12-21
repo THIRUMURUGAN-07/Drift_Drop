@@ -421,7 +421,8 @@ export const sendFilesOverChannel = async ({
 
   const totalBytes = fileEntries.reduce((sum, entry) => sum + entry.file.size, 0);
   const totalChunks = fileEntries.reduce(
-    (sum, entry) => sum + Math.max(1, Math.ceil(entry.file.size / effectiveChunkSize)),
+    (sum, entry) =>
+      sum + (entry.file.size === 0 ? 0 : Math.ceil(entry.file.size / effectiveChunkSize)),
     0
   );
 
@@ -478,8 +479,8 @@ export const sendFilesOverChannel = async ({
       const safeName = sanitizeFileName(file.name);
       const fileId = `${batchId}-${fileIndex}`;
 
-      if (!file || file.size <= 0) {
-        throw new Error(`Empty (0 B) file "${safeName}" cannot be transferred`);
+      if (!file || file.size < 0) {
+        throw new Error(`Invalid file payload for "${safeName}"`);
       }
 
       if (signal?.aborted || dataChannel.readyState !== 'open') {
@@ -787,7 +788,7 @@ export const attachReceiverStream = ({
 }) => {
   const totalBytes = expectedFiles.reduce((sum, f) => sum + f.fileSize, 0);
   let totalChunks = expectedFiles.reduce(
-    (sum, f) => sum + Math.max(1, Math.ceil(f.fileSize / CHUNK_SIZE)),
+    (sum, f) => sum + (f.fileSize === 0 ? 0 : Math.ceil(f.fileSize / CHUNK_SIZE)),
     0
   );
 
@@ -1012,8 +1013,8 @@ export const attachReceiverStream = ({
       activeFile = {
         ...control,
         fileName: sanitizeFileName(control.fileName),
-        expectedPackets: Number(control.totalPackets || control.totalChunks || 0),
-        fileSize: Number(control.fileSize || 0),
+        expectedPackets: Number(control.totalPackets ?? control.totalChunks ?? 0),
+        fileSize: Number(control.fileSize ?? 0),
       };
       fileReceivedPackets = 0;
       fileReceivedBytes = 0;
@@ -1028,7 +1029,7 @@ export const attachReceiverStream = ({
 
       if (Number.isFinite(control.chunkSize) && control.chunkSize > 0) {
         totalChunks = expectedFiles.reduce(
-          (sum, f) => sum + Math.max(1, Math.ceil(f.fileSize / control.chunkSize)),
+          (sum, f) => sum + (f.fileSize === 0 ? 0 : Math.ceil(f.fileSize / control.chunkSize)),
           0
         );
       }
@@ -1088,9 +1089,9 @@ export const attachReceiverStream = ({
         control.expectedHash || control.sha256Hash || activeFile.sha256Hash || ''
       ).toLowerCase();
       const expectedPackets = Number(
-        control.totalPackets || activeFile.expectedPackets || activeFile.totalChunks || 0
+        control.totalPackets ?? activeFile.expectedPackets ?? activeFile.totalChunks ?? 0
       );
-      const expectedBytes = Number(control.totalBytes || activeFile.fileSize || 0);
+      const expectedBytes = Number(control.totalBytes ?? activeFile.fileSize ?? 0);
 
       const {
         computedHash,

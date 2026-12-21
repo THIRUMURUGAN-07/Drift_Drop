@@ -30,8 +30,3 @@ export const isUserOnline = (userId) => {
   const sockets = onlineUsers.get(String(userId));
   return Boolean(sockets && sockets.size > 0);
 };
-
-export const getUserSocketIds = (userId) => {
-  const sockets = onlineUsers.get(String(userId));
-  return sockets ? Array.from(sockets) : [];
-};

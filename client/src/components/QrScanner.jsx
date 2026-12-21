@@ -193,8 +193,8 @@ const QrScanner = () => {
         <label className="field-label" htmlFor="manual-share-link">
           Or paste encrypted long-range share link
         </label>
-        <div style={{ display: 'flex', gap: '0.6rem' }}>
-          <div style={{ position: 'relative', flex: 1 }}>
+        <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+          <div style={{ position: 'relative', flex: '1 1 200px', minWidth: 0 }}>
             <Link2
               size={15}
               style={{

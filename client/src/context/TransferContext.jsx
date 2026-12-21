@@ -118,6 +118,8 @@ export const TransferProvider = ({ children }) => {
   const stageRef = useRef('idle');
   const statusRef = useRef('PENDING_ACCEPT');
   const deletedRoomIdsRef = useRef(new Set());
+  const runOutgoingStreamRef = useRef(null);
+  const destroyPeerConnectionRef = useRef(null);
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
@@ -251,7 +253,9 @@ export const TransferProvider = ({ children }) => {
 
     const onFriendInviteDeclined = async ({ sessionId: declinedSessId, by }) => {
       if (sessionIdRef.current !== declinedSessId) return;
-      await destroyPeerConnection();
+      if (destroyPeerConnectionRef.current) {
+        await destroyPeerConnectionRef.current();
+      }
       setSessionId(null);
       setStage('idle');
       setRoomClosedNotice(`@${by?.username || 'Friend'} declined your direct connect invite.`);
@@ -355,6 +359,10 @@ export const TransferProvider = ({ children }) => {
       peerManagerRef.current = null;
     }
   }, [stopActiveStreams]);
+
+  useEffect(() => {
+    destroyPeerConnectionRef.current = destroyPeerConnection;
+  }, [destroyPeerConnection]);
 
   useEffect(() => {
     if (!token) {
@@ -749,14 +757,16 @@ export const TransferProvider = ({ children }) => {
                   Number(ctrl.resumeFromPacket) > 0
                 ) {
                   appendLog(`Resuming stream at packet ${ctrl.resumeFromPacket}`, 'accent');
-                  runOutgoingStream(payload, {
-                    fileId: activeMeta.fileId,
-                    fileIndex: activeMeta.fileIndex,
-                    chunkSize: activeMeta.chunkSize,
-                    ivBase: activeMeta.ivBase,
-                    resumeFromPacket: Number(ctrl.resumeFromPacket),
-                    resumeFromBytes: Number(ctrl.resumeFromBytes || 0),
-                  });
+                  if (runOutgoingStreamRef.current) {
+                    runOutgoingStreamRef.current(payload, {
+                      fileId: activeMeta.fileId,
+                      fileIndex: activeMeta.fileIndex,
+                      chunkSize: activeMeta.chunkSize,
+                      ivBase: activeMeta.ivBase,
+                      resumeFromPacket: Number(ctrl.resumeFromPacket),
+                      resumeFromBytes: Number(ctrl.resumeFromBytes || 0),
+                    });
+                  }
                 }
                 return;
               }
@@ -953,6 +963,10 @@ export const TransferProvider = ({ children }) => {
   );
 
   // Room-scoped Socket.IO listeners
+  useEffect(() => {
+    runOutgoingStreamRef.current = runOutgoingStream;
+  }, [runOutgoingStream]);
+
   useEffect(() => {
     if (!sessionId || !token) return undefined;
     const socket = getSocket(token);
@@ -1986,7 +2000,6 @@ export const TransferProvider = ({ children }) => {
         fetchHistory,
         deleteRoomLog,
         clearAllRoomLogs,
-        clearClosedRoomLogs: clearAllRoomLogs,
         friends,
         incomingRequests,
         outgoingRequests,

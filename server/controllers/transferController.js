@@ -599,8 +599,6 @@ export const clearAllRoomLogs = async (req, res, next) => {
   }
 };
 
-export const clearClosedRoomLogs = clearAllRoomLogs;
-
 export const getTransferBySessionId = async (req, res, next) => {
   try {
     const { sessionId } = req.params;

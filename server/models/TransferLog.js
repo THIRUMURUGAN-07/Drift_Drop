@@ -10,7 +10,7 @@ const fileMetaSchema = new mongoose.Schema(
     fileSize: {
       type: Number,
       required: true,
-      min: 1,
+      min: 0,
     },
     mimeType: {
       type: String,
@@ -69,7 +69,7 @@ const transferLogSchema = new mongoose.Schema(
     totalSize: {
       type: Number,
       required: true,
-      min: 1,
+      min: 0,
     },
     status: {
       type: String,

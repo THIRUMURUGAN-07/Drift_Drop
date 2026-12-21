@@ -76,8 +76,8 @@ const startSenderFileInWorker = async ({
   if (!senderAesKey) {
     throw new Error('Sender encryption key not initialized in worker');
   }
-  if (!file || file.size <= 0) {
-    throw new Error('Empty (0 B) files cannot be transferred');
+  if (!file || file.size < 0) {
+    throw new Error('Invalid file payload');
   }
 
   const hasher = await initWasmHasher();
@@ -91,7 +91,7 @@ const startSenderFileInWorker = async ({
     chunkSize,
     Math.floor(BULK_READ_TARGET_BYTES / chunkSize) * chunkSize
   );
-  const totalPackets = Math.max(1, Math.ceil(file.size / chunkSize));
+  const totalPackets = file.size === 0 ? 0 : Math.ceil(file.size / chunkSize);
 
   let startPacket = Math.max(0, Math.min(Number(resumeFromPacket) || 0, totalPackets));
   let startOffset = Math.min(file.size, startPacket * chunkSize);

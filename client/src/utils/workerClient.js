@@ -115,16 +115,3 @@ export class TransferWorkerClient {
     this.worker.terminate();
   }
 }
-
-let sharedHashingWorker = null;
-
-export const hashFileWithWorker = async (file, onProgress) => {
-  if (typeof Worker === 'undefined') {
-    const { computeFileSha256 } = await import('./crypto.js');
-    return computeFileSha256(file, onProgress);
-  }
-  if (!sharedHashingWorker) {
-    sharedHashingWorker = new TransferWorkerClient();
-  }
-  return sharedHashingWorker.hashFile(file, onProgress);
-};

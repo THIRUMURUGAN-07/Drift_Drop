@@ -726,7 +726,7 @@ const registerSignalingHandler = (io) => {
           sanitizedFiles.some(
             (f) =>
               !Number.isFinite(f.fileSize) ||
-              f.fileSize <= 0 ||
+              f.fileSize < 0 ||
               (f.sha256Hash && !/^[a-f0-9]{64}$/.test(f.sha256Hash))
           )
         ) {

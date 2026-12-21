@@ -13,7 +13,7 @@ export const errorHandler = (err, req, res, next) => {
   }
 
   const isProd = process.env.NODE_ENV === 'production';
-  let statusCode = err.statusCode || 500;
+  let statusCode = err.statusCode || err.status || 500;
   let message = err.message || 'Internal server error';
   let errors = Array.isArray(err.errors) ? err.errors : [];
 
@@ -26,7 +26,7 @@ export const errorHandler = (err, req, res, next) => {
     message = isProd ? 'Invalid request parameter' : `Invalid ${err.path}: ${err.value}`;
     errors = [];
   } else if (err.code === 11000) {
-    statusCode = 400;
+    statusCode = 409;
     const duplicateField = Object.keys(err.keyValue || {})[0] || 'field';
     message = `${duplicateField} is already registered`;
     errors = [{ field: duplicateField, message }];
@@ -41,7 +41,7 @@ export const errorHandler = (err, req, res, next) => {
         }));
   }
 
-  if (isProd && statusCode >= 500) {
+  if (isProd && (statusCode === 500 || statusCode > 503)) {
     message = 'Internal server error';
     errors = [];
   }

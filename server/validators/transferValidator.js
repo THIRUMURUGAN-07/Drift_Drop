@@ -25,8 +25,8 @@ const filesArrayRules = [
     .withMessage('fileName cannot exceed 255 characters'),
 
   body('files.*.fileSize')
-    .isFloat({ gt: 0 })
-    .withMessage('Each file must have a positive fileSize in bytes'),
+    .isInt({ min: 0 })
+    .withMessage('Each file must have a non-negative integer fileSize in bytes'),
 
   body('files.*.mimeType')
     .isString()

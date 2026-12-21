@@ -60,15 +60,10 @@ const FileDropzone = ({ files, onAddFiles, onRemoveFile, disabled, enablePaste =
 
   const handleFiles = (fileList) => {
     if (!fileList || fileList.length === 0 || disabled) return;
+    setDropWarning('');
     const incoming = Array.from(fileList);
-    const nonEmpty = incoming.filter((f) => f.size > 0);
-    if (nonEmpty.length < incoming.length) {
-      setDropWarning('Empty (0 B) files cannot be transferred and were skipped.');
-    } else {
-      setDropWarning('');
-    }
-    if (nonEmpty.length > 0) {
-      onAddFiles(nonEmpty);
+    if (incoming.length > 0) {
+      onAddFiles(incoming);
     }
   };
 

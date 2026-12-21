@@ -11,9 +11,9 @@ A production-ready MERN + WebRTC web application for **end-to-end encrypted, pee
 - **Zero-Knowledge Streaming, Worker OPFS Fallback & Packet-Level Resume:** Keeps app-layer `AES-256-GCM` encryption + single-pass `hash-wasm` streaming `SHA-256` verification (`FILE_START` → sequential packets with per-file `8-byte ivBase` → `FILE_END` hash), 16 MB double-buffered reads, 6-chunk parallel WebCrypto batches, `4 ms` receiver batch coalescing, rotating `8/16 MB` staging buffers (`MAX_PENDING_DISK_WRITES = 3`), bidirectional SCTP sizing (`14 MB / 8 MB` backpressure), rolling `2s` speed/ETA isolated inside `TransferProgressContext`, dedicated **OPFS Worker** (`createSyncAccessHandle()`) fallback with quota checks for iOS Safari / Firefox / mobile, and true packet-level **`FILE_RESUME`** on mid-transfer reconnects.
 - **Pause, Resume & Mid-Transfer Cancel:** Both sender and receiver can pause and resume active streams (`PAUSED` state synced via Socket.IO + DataChannel control frames), keeping `FileSystemWritableFileStream` and `hash-wasm` state intact while freezing speed/ETA clocks and suspending the 15s stall watchdog.
 - **Short Room Codes & Online Friends Direct Share (`ECDH`):** Alongside QR links (`#key=...&token=...`), supports 8-character `XXXX-XXXX` expiring Room Codes (`POST /api/rooms/join-by-code`, max 5 failed attempts / 15m) and privacy-preserving Online Friends one-click invites (`FRIEND_DIRECT`), deriving the session `AES-GCM` key locally via ephemeral `ECDH` (`P-256`) with a matching 4-digit visual safety code.
-- **Expandable Room-Based Audit Logs & Safe Per-User Delete:** Stores one `RoomLog` summary per paired room (`totalBatches`, `totalFiles`, `totalBytes`, per-file breakdown, `deletedBy` soft-delete list), expandable inline on the dashboard with copyable Room ID, session duration, batch direction, and file badges—plus inline Delete/Cancel pills on **any** room status (including `WAITING` / `ACTIVE`, which removes the log only while keeping the live room open) and a `Clear All` bulk action (`DELETE /api/transfers/clear`), paired with verified **Google Sign-In** (`@react-oauth/google` + `google-auth-library`) and `RSA-OAEP` encrypted local credentials.
+- **Expandable Room-Based Audit Logs & Safe Per-User Delete:** Stores one `RoomLog` summary per paired room (`totalBatches`, `totalFiles`, `totalBytes`, per-file breakdown, `deletedBy` soft-delete list), expandable inline on the dashboard with copyable Room ID, session duration, batch direction, and file badges—plus inline Delete/Cancel pills on **any** room status (including `WAITING` / `ACTIVE`, which removes the log only while keeping the live room open) and a `Clear All` bulk action (`DELETE /api/transfers/clear`).
 - **Soft Stone Grey (`#DEDCDC`) & Midnight Navy (`#080E1E`) Tactile Pill UI:** Uniform `#DEDCDC` soft stone-grey canvas and tactile floating pill cards (`border-radius: 26px`, cool navy & `#F2F0F0` elevation — zero white, zero blue, zero warm glows), `#CECCCC` recessed wells, `#080E1E` midnight-navy pill buttons and search bar (`#DEDCDC` text), minimalist `#DEDCDC`-on-`#080E1E` SVG brand mark (`favicon.svg`), unified inside-room dropzone with Paste File (`Ctrl+V`) above the live stream card, 5-stage stepper, and dark `#080E1E` Live Session Log console.
-- **Direct-to-Disk Streaming, Mobile OPFS Fallback & Integrity Verification:** Uses `window.showSaveFilePicker` / `window.showDirectoryPicker` (with duplicate filename deduplication), falls back to disk-backed **OPFS** (`navigator.storage.getDirectory()`) on mobile browsers before Blob download (`60s` object-URL lifetime), and verifies exact packet count, byte count, and streaming `SHA-256` hash before finalizing any download.
+- **Direct-to-Disk Streaming, Mobile OPFS Fallback, `0 B` Files & Integrity Verification:** Uses `window.showSaveFilePicker` / `window.showDirectoryPicker` (with duplicate filename deduplication), falls back to disk-backed **OPFS Worker** (`createSyncAccessHandle()` / `createWritable()`) on mobile browsers before Blob download (`60s` object-URL lifetime), supports empty (`0 B`) files as well as multi-GB payloads, and verifies exact packet count, byte count, and streaming `SHA-256` hash before finalizing any download.
 - **Strict 3rd-Party Room Isolation & Anti-Tampering:** Each transfer session generates a 32-byte `roomAccessToken` stored as a `SHA-256` digest (`roomTokenHash`) and passed solely inside the `#key=...&token=...` URL fragment. Joining locks the room permanently (`isLocked: true`) to the two authenticated peers and binds every Socket.IO signaling event to both `socket.user.id` and `socket.id`.
 - **Secure Server-Managed TURN Relay (`GET /api/transfers/ice-servers`):** Delivers dynamic UDP-first `iceServers` (`turn:*?transport=udp` → `turn:*?transport=tcp` → `turns:*?transport=tcp`) built from server-side `TURN_URLS`, `TURN_USERNAME`/`TURN_CREDENTIAL`, or ephemeral HMAC-SHA1 `coturn` REST credentials (`TURN_STATIC_AUTH_SECRET`), with `7s` mobile `disconnected` grace recovery and a **Retry Connection** control.
 
@@ -26,8 +26,8 @@ flowchart LR
     subgraph Sender["Sender Browser"]
         S_AUTH["RSA-OAEP Auth Payload Encryption"]
         S_UI["React UI + TransferContext + QR Generator"]
-        S_CRYPTO["Web Crypto AES-256-GCM + SHA-256"]
-        S_CHUNK["64 KB Indexed Sequential Chunker (4 MB / 1 MB Backpressure)"]
+        S_CRYPTO["Worker AES-256-GCM + hash-wasm SHA-256"]
+        S_CHUNK["Dynamic SCTP Chunker (14 MB / 8 MB Backpressure)"]
         S_RTC["Bidirectional RTCDataChannel"]
         S_UI --> S_CRYPTO --> S_CHUNK --> S_RTC
     end
@@ -81,6 +81,8 @@ Drift_Drop/
 │   ├── config/
 │   │   └── db.js
 │   ├── utils/
+│   │   ├── emailService.js
+│   │   ├── iceServers.js
 │   │   ├── payloadCrypto.js
 │   │   ├── presenceStore.js
 │   │   ├── roomCode.js
@@ -107,6 +109,7 @@ Drift_Drop/
 │   │   └── errorMiddleware.js
 │   ├── validators/
 │   │   ├── authValidator.js
+│   │   ├── friendValidator.js
 │   │   └── transferValidator.js
 │   └── sockets/
 │       └── signalingHandler.js
@@ -130,10 +133,12 @@ Drift_Drop/
         │   ├── api.js
         │   └── socket.js
         ├── workers/
-│       │   └── transferWorker.js
+        │   ├── opfsWorker.js
+        │   └── transferWorker.js
         ├── utils/
         │   ├── crypto.js
         │   ├── fileChunker.js
+        │   ├── opfsClient.js
         │   ├── webrtc.js
         │   └── workerClient.js
         ├── components/
@@ -159,13 +164,29 @@ Drift_Drop/
 
 ### `server/.env` (copy from `server/.env.example`)
 ```env
-PORT=5000
 NODE_ENV=development
-MONGO_URI=mongodb://127.0.0.1:27017/drift_drop
-JWT_SECRET=replace_with_a_strong_random_secret_at_least_32_chars
+PORT=5000
+MONGO_URI=mongodb+srv://<db-user>:<db-password>@<cluster>.mongodb.net/drift-drop?retryWrites=true&w=majority
+JWT_SECRET=<random-32-plus-character-secret>
 JWT_EXPIRES_IN=2h
 CLIENT_URL=http://localhost:5173
 GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+REQUIRE_EMAIL_VERIFICATION=true
+EMAIL_FROM=Drift Drop <your-verified-email@gmail.com>
+BREVO_API_KEY=xkeysib-your-brevo-api-key
+# Optional alternatives (used only if BREVO_API_KEY is unset):
+# RESEND_API_KEY=re_your_resend_api_key
+# SMTP_HOST=smtp.gmail.com
+# SMTP_PORT=587
+# SMTP_SECURE=false
+# SMTP_USER=your-email@gmail.com
+# SMTP_PASS=your16charapppassword
+STUN_URLS=stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302
+# Optional server-side TURN relay (UDP-first):
+# TURN_URLS=turn:your-relay:3478?transport=udp,turn:your-relay:3478?transport=tcp,turns:your-relay:443?transport=tcp
+# TURN_USERNAME=your-turn-username
+# TURN_CREDENTIAL=your-turn-password
+# TURN_STATIC_AUTH_SECRET=optional-coturn-hmac-secret
 ```
 
 ### `client/.env` (copy from `client/.env.example`)
@@ -174,9 +195,6 @@ VITE_API_URL=http://localhost:5000/api
 VITE_SOCKET_URL=http://localhost:5000
 VITE_GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
 VITE_STUN_URL=stun:stun.l.google.com:19302
-VITE_TURN_URL=
-VITE_TURN_USER=
-VITE_TURN_PASS=
 ```
 
 ---
@@ -221,13 +239,13 @@ VITE_TURN_PASS=
 
 ### 1. Backend on Render or Railway
 1. Create a Web Service pointing to `server/` (`Build: npm install`, `Start: npm start`).
-2. Set `NODE_ENV=production`, `MONGO_URI`, `JWT_SECRET`, `JWT_EXPIRES_IN=2h`, and `CLIENT_URL=https://<your-frontend-domain>`.
+2. Set `NODE_ENV=production`, `MONGO_URI`, `JWT_SECRET`, `JWT_EXPIRES_IN=2h`, `CLIENT_URL=https://<your-frontend-domain>`, `GOOGLE_CLIENT_ID`, `REQUIRE_EMAIL_VERIFICATION=true`, `EMAIL_FROM` (verified sender address — no fallback), and `BREVO_API_KEY` (or `RESEND_API_KEY` / `SMTP_*`).
 3. Set Health Check Path to `/api/health`.
 
-### 2. Frontend on Vercel or Netlify (or Render Static/Web)
+### 2. Frontend on Vercel or Netlify (or Render/Railway Static)
 1. Set Root Directory to `client`, Build Command `npm run build`, Output Directory `dist` (or `npm start` using `serve -s dist -l $PORT`).
 2. Add SPA rewrite rule (`/* -> /index.html`) so `/receive/:sessionId` routes load directly.
-3. Configure `VITE_API_URL`, `VITE_SOCKET_URL`, `VITE_STUN_URL`, and optional `VITE_TURN_URL`, `VITE_TURN_USER`, `VITE_TURN_PASS`.
+3. Configure `VITE_API_URL` (must end with `/api`), `VITE_SOCKET_URL` (root domain without `/api`), `VITE_GOOGLE_CLIENT_ID`, and `VITE_STUN_URL`.
 
 ### 3. Optional Self-Hosted TURN (`coturn`) for Symmetric NAT / 4G / 5G
-Deploy `coturn` on an Ubuntu VPS with UDP/TCP port `3478` and relay ports `49152-65535` open, then configure `VITE_TURN_URL`, `VITE_TURN_USER`, and `VITE_TURN_PASS`.
+Deploy `coturn` on an Ubuntu VPS with UDP/TCP port `3478` and relay ports `49152-65535` open, then configure `TURN_URLS` (UDP-first), plus `TURN_USERNAME`/`TURN_CREDENTIAL` or `TURN_STATIC_AUTH_SECRET` on `server/` so relay credentials never enter the client bundle.
