@@ -65,7 +65,20 @@ export const AuthProvider = ({ children }) => {
 
   const register = async (username, email, password) => {
     const { data } = await postEncryptedAuth('/auth/register', { username, email, password });
+    if (data?.requiresVerification) {
+      return data;
+    }
     return persistSession(data);
+  };
+
+  const verifyEmailOtp = async (email, otp) => {
+    const { data } = await api.post('/auth/verify-email', { email, otp });
+    return persistSession(data);
+  };
+
+  const resendVerificationOtp = async (email) => {
+    const { data } = await api.post('/auth/resend-verification', { email });
+    return data;
   };
 
   const googleLogin = async (credential, username) => {
@@ -101,6 +114,8 @@ export const AuthProvider = ({ children }) => {
         loading,
         login,
         register,
+        verifyEmailOtp,
+        resendVerificationOtp,
         googleLogin,
         logout,
       }}

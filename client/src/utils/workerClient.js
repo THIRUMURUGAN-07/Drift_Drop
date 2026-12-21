@@ -62,8 +62,14 @@ export class TransferWorkerClient {
     return this._call({ type: 'INIT_SENDER', rawAesKeyBytes }, [rawAesKeyBytes]);
   }
 
-  startSenderFile({ file, chunkSize }) {
-    return this._call({ type: 'START_SENDER_FILE', file, chunkSize });
+  startSenderFile({ file, chunkSize, resumeFromPacket = 0, existingIvBase = null }) {
+    return this._call({
+      type: 'START_SENDER_FILE',
+      file,
+      chunkSize,
+      resumeFromPacket,
+      existingIvBase,
+    });
   }
 
   encryptBatch(count = 6) {

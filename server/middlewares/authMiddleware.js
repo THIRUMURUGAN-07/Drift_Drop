@@ -34,10 +34,10 @@ export const protect = async (req, res, next) => {
       });
     }
 
-    if (!user.isEmailVerified) {
+    if (process.env.REQUIRE_EMAIL_VERIFICATION !== 'false' && !user.isEmailVerified) {
       return res.status(403).json({
         success: false,
-        message: 'Account email is not verified. Sign in with Google to verify your account.',
+        message: 'Account email is not verified. Verify your email or sign in with Google.',
         errors: [],
       });
     }

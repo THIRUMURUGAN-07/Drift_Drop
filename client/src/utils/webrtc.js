@@ -89,12 +89,24 @@ const sanitizeIceServersArray = (list) => {
 };
 
 export const fetchIceServersConfig = async (forceRefresh = false) => {
-  if (!forceRefresh && cachedIceConfig && Date.now() < cachedIceExpiresAt - 60000) {
+  if (!forceRefresh && cachedIceConfig && Date.now() < cachedIceExpiresAt - 10000) {
     return cachedIceConfig;
   }
 
-  try {
-    const { data } = await api.get('/transfers/ice-servers');
+  let data = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const response = await api.get('/transfers/ice-servers');
+      data = response.data;
+      break;
+    } catch {
+      if (attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+    }
+  }
+
+  if (data) {
     const serverList = sanitizeIceServersArray(data?.iceServers);
     const hasServerRelay = Boolean(data?.relayConfigured);
 
@@ -117,18 +129,19 @@ export const fetchIceServersConfig = async (forceRefresh = false) => {
     cachedIceConfig = { iceServers: finalServers, relayConfigured };
     cachedIceExpiresAt = Number.isFinite(data?.expiresAt) ? data.expiresAt : Date.now() + ttlMs;
     return cachedIceConfig;
-  } catch {
-    const fallback = sanitizeIceServersArray(getIceServers());
-    const hasTurn = fallback.some((entry) =>
-      entry.urls.some((u) => u.startsWith('turn:') || u.startsWith('turns:'))
-    );
-    cachedIceConfig = {
-      iceServers: fallback.length > 0 ? fallback : [{ urls: DEFAULT_STUN_URLS }],
-      relayConfigured: hasTurn,
-    };
-    cachedIceExpiresAt = Date.now() + 60 * 1000;
-    return cachedIceConfig;
   }
+
+  const fallback = sanitizeIceServersArray(getIceServers());
+  const hasTurn = fallback.some((entry) =>
+    entry.urls.some((u) => u.startsWith('turn:') || u.startsWith('turns:'))
+  );
+  cachedIceConfig = {
+    iceServers: fallback.length > 0 ? fallback : [{ urls: DEFAULT_STUN_URLS }],
+    relayConfigured: hasTurn,
+  };
+  // Short 10s negative cache on transient endpoint failure
+  cachedIceExpiresAt = Date.now() + 10 * 1000;
+  return cachedIceConfig;
 };
 
 /**
@@ -175,6 +188,7 @@ export class PeerConnectionManager {
     this._disconnectGraceTimer = null;
     this._disconnectRestartCooldownTimer = null;
     this._disconnectRestartAttempted = false;
+    this.lastValidRouteInfo = null;
 
     this.handshakeState = {
       offerSent: false,
@@ -528,42 +542,42 @@ export class PeerConnectionManager {
 
   async getTransportStats() {
     if (!this.pc || this.destroyed || typeof this.pc.getStats !== 'function') {
-      return null;
+      return this.lastValidRouteInfo;
     }
     try {
       const stats = await this.pc.getStats();
       let selectedPair = null;
-      let packetsLost = null;
-      let retransmits = 0;
 
       for (const report of stats.values()) {
-        if (report.type === 'transport' && report.selectedCandidatePairId) {
-          selectedPair = stats.get(report.selectedCandidatePairId);
-        } else if (report.type === 'remote-inbound-rtp' && Number.isFinite(report.packetsLost)) {
-          packetsLost = (packetsLost || 0) + report.packetsLost;
-        } else if (report.type === 'outbound-rtp' && Number.isFinite(report.retransmittedPacketsSent)) {
-          retransmits += report.retransmittedPacketsSent;
+        if (
+          report.type === 'candidate-pair' &&
+          report.nominated === true &&
+          report.state === 'succeeded'
+        ) {
+          selectedPair = report;
+          break;
         }
       }
 
       if (!selectedPair) {
         for (const report of stats.values()) {
-          if (
-            report.type === 'candidate-pair' &&
-            (report.selected === true || (report.nominated && report.state === 'succeeded'))
-          ) {
-            selectedPair = report;
+          if (report.type === 'transport' && report.selectedCandidatePairId) {
+            selectedPair = stats.get(report.selectedCandidatePairId);
             break;
           }
         }
       }
 
-      const local = selectedPair ? stats.get(selectedPair.localCandidateId) : null;
-      const remote = selectedPair ? stats.get(selectedPair.remoteCandidateId) : null;
+      if (!selectedPair) {
+        return this.lastValidRouteInfo;
+      }
+
+      const local = stats.get(selectedPair.localCandidateId);
+      const remote = stats.get(selectedPair.remoteCandidateId);
       const localType = local?.candidateType || local?.type || 'unknown';
       const remoteType = remote?.candidateType || remote?.type || 'unknown';
 
-      let route = 'unknown';
+      let route = this.lastValidRouteInfo?.route || 'unknown';
       if (localType !== 'unknown' || remoteType !== 'unknown') {
         if (localType === 'relay' || remoteType === 'relay') {
           route = 'Relayed';
@@ -574,27 +588,19 @@ export class PeerConnectionManager {
         }
       }
 
-      return {
+      const info = {
         route,
         protocol: local?.protocol || remote?.protocol || 'unknown',
         relayProtocol: local?.relayProtocol || 'n/a',
-        remoteRelayProtocol: remote?.relayProtocol || 'n/a',
         localType,
         remoteType,
-        rttMs: Number.isFinite(selectedPair?.currentRoundTripTime)
-          ? Number((selectedPair.currentRoundTripTime * 1000).toFixed(1))
-          : null,
-        availableOutgoingBitrateMbps: Number.isFinite(selectedPair?.availableOutgoingBitrate)
-          ? Number((selectedPair.availableOutgoingBitrate / 1e6).toFixed(2))
-          : null,
-        packetsLost,
-        retransmits,
-        bytesSent: selectedPair?.bytesSent ?? null,
-        bytesReceived: selectedPair?.bytesReceived ?? null,
-        sctpMaxMessageSize: this.pc?.sctp?.maxMessageSize || null,
       };
+      if (route !== 'unknown') {
+        this.lastValidRouteInfo = info;
+      }
+      return info;
     } catch {
-      return null;
+      return this.lastValidRouteInfo;
     }
   }
 

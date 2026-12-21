@@ -20,6 +20,7 @@ import {
 } from '../utils/crypto.js';
 import {
   attachReceiverStream,
+  checkMobileStorageQuota,
   createPauseController,
   formatHandshakeTimeoutError,
   prepareDiskWriters,
@@ -27,6 +28,7 @@ import {
   sanitizeFileName,
   sendFilesOverChannel,
 } from '../utils/fileChunker.js';
+import { cleanupOrphanOpfsFiles } from '../utils/opfsClient.js';
 import { PeerConnectionManager, fetchIceServersConfig } from '../utils/webrtc.js';
 
 const TransferContext = createContext(null);
@@ -102,6 +104,7 @@ export const TransferProvider = ({ children }) => {
   const localEcdhSpkiRef = useRef('');
   const needEcdhRef = useRef(false);
   const activePayloadRef = useRef(null);
+  const senderActiveFileRef = useRef(null);
   const pendingIncomingRef = useRef(null);
   const activeBatchRef = useRef(null);
   const lastByteTimestampRef = useRef(0);
@@ -177,6 +180,10 @@ export const TransferProvider = ({ children }) => {
     fetchHistory();
     fetchFriends();
   }, [fetchHistory, fetchFriends]);
+
+  useEffect(() => {
+    cleanupOrphanOpfsFiles();
+  }, []);
 
   useEffect(() => {
     if (!token) {
@@ -324,6 +331,7 @@ export const TransferProvider = ({ children }) => {
   const stopActiveStreams = useCallback(async () => {
     attemptIdRef.current += 1;
     incomingMessageHandlerRef.current = null;
+    senderActiveFileRef.current = null;
     pauseControllerRef.current.resume();
     setPausedBy(null);
     if (abortControllerRef.current) {
@@ -513,7 +521,6 @@ export const TransferProvider = ({ children }) => {
 
       const controller = attachReceiverStream({
         attachDirectOnMessage: false,
-        getTransportStats: () => peerManagerRef.current?.getTransportStats() || Promise.resolve(null),
         aesKey: aesKeyRef.current,
         batchId: targetBatchId,
         expectedFiles,
@@ -666,6 +673,21 @@ export const TransferProvider = ({ children }) => {
             setWatchdogAlert('');
             setConnectionState('connected');
             setPeerStatus('Direct encrypted tunnel active');
+
+            // If receiver still holds a live partial file after reconnect, request packet-level resume
+            const resumeSnap = receiverStreamRef.current?.getResumeSnapshot?.();
+            if (resumeSnap && resumeSnap.resumeFromPacket > 0) {
+              safeSendControl(channel, {
+                type: 'FILE_RESUME',
+                ...resumeSnap,
+              });
+              setStage('streaming');
+              setStatus('IN_PROGRESS');
+              lastByteTimestampRef.current = Date.now();
+              appendLog(`Reconnected — resuming from packet ${resumeSnap.resumeFromPacket}`, 'accent');
+              return;
+            }
+
             if (
               pendingIncomingRef.current &&
               incomingMessageHandlerRef.current &&
@@ -685,6 +707,20 @@ export const TransferProvider = ({ children }) => {
             setWatchdogAlert('');
             setConnectionState('connected');
             setPeerStatus('Direct encrypted tunnel active');
+
+            const resumeSnap = receiverStreamRef.current?.getResumeSnapshot?.();
+            if (resumeSnap && resumeSnap.resumeFromPacket > 0) {
+              safeSendControl(channel, {
+                type: 'FILE_RESUME',
+                ...resumeSnap,
+              });
+              setStage('streaming');
+              setStatus('IN_PROGRESS');
+              lastByteTimestampRef.current = Date.now();
+              appendLog(`Reconnected — resuming from packet ${resumeSnap.resumeFromPacket}`, 'accent');
+              return;
+            }
+
             if (
               pendingIncomingRef.current &&
               incomingMessageHandlerRef.current &&
@@ -699,21 +735,45 @@ export const TransferProvider = ({ children }) => {
           }
         },
         onMessage: (rawData) => {
-          if (incomingMessageHandlerRef.current) {
-            incomingMessageHandlerRef.current(rawData);
-            return;
-          }
           if (typeof rawData === 'string') {
             try {
               const ctrl = JSON.parse(rawData);
+              if (ctrl?.type === 'FILE_RESUME') {
+                const payload = activePayloadRef.current;
+                const activeMeta = senderActiveFileRef.current;
+                if (
+                  payload &&
+                  activeMeta &&
+                  ctrl.fileId === activeMeta.fileId &&
+                  ctrl.batchId === payload.batchId &&
+                  Number(ctrl.resumeFromPacket) > 0
+                ) {
+                  appendLog(`Resuming stream at packet ${ctrl.resumeFromPacket}`, 'accent');
+                  runOutgoingStream(payload, {
+                    fileId: activeMeta.fileId,
+                    fileIndex: activeMeta.fileIndex,
+                    chunkSize: activeMeta.chunkSize,
+                    ivBase: activeMeta.ivBase,
+                    resumeFromPacket: Number(ctrl.resumeFromPacket),
+                    resumeFromBytes: Number(ctrl.resumeFromBytes || 0),
+                  });
+                }
+                return;
+              }
               if (ctrl?.type === 'TRANSFER_PAUSE') {
                 handleRemotePause(ctrl.by);
-              } else if (ctrl?.type === 'TRANSFER_RESUME') {
+                return;
+              }
+              if (ctrl?.type === 'TRANSFER_RESUME') {
                 handleRemoteResume(ctrl.by);
+                return;
               }
             } catch {
-              // Ignore non-JSON frames when idle
+              // Fall through to active receiver stream handler
             }
+          }
+          if (incomingMessageHandlerRef.current) {
+            incomingMessageHandlerRef.current(rawData);
           }
         },
         onError: (err) => {
@@ -739,12 +799,20 @@ export const TransferProvider = ({ children }) => {
   );
 
   const runOutgoingStream = useCallback(
-    async (payload) => {
+    async (payload, resumeState = null) => {
       const activeSessId = sessionIdRef.current;
       if (!activeSessId || !token) return;
 
       const socket = getSocket(token);
-      await stopActiveStreams();
+      if (!resumeState) {
+        await stopActiveStreams();
+      } else {
+        attemptIdRef.current += 1;
+        if (abortControllerRef.current) {
+          abortControllerRef.current.abort();
+          abortControllerRef.current = null;
+        }
+      }
 
       attemptIdRef.current += 1;
       const currentAttemptId = attemptIdRef.current;
@@ -800,11 +868,17 @@ export const TransferProvider = ({ children }) => {
           getChannel: () => peerManagerRef.current?.getLiveChannel() || dataChannelRef.current,
           getPeerConnection: () => peerManagerRef.current?.pc,
           getPeerMaxMessageSize: () => peerManagerRef.current?.peerMaxMessageSize || null,
-          getTransportStats: () => peerManagerRef.current?.getTransportStats() || Promise.resolve(null),
           batchId: payload.batchId,
           fileEntries: payload.fileEntries,
           aesKey: resolvedKey,
           pauseController: pauseCtrl,
+          resumeState,
+          onFileStarted: (meta) => {
+            senderActiveFileRef.current = {
+              batchId: payload.batchId,
+              ...meta,
+            };
+          },
           signal: abortController.signal,
           getHandshakeState: () => peerManagerRef.current?.getHandshakeState(),
           onRetryIceRestart: () => {
@@ -844,7 +918,10 @@ export const TransferProvider = ({ children }) => {
           },
         });
 
-        if (!result?.aborted && !abortController.signal.aborted && attemptIdRef.current === currentAttemptId) {
+        if (result?.aborted && result?.reason && attemptIdRef.current === currentAttemptId && !abortController.signal.aborted) {
+          appendLog(`Transfer interrupted: ${result.reason}`, 'error');
+        } else if (!result?.aborted && !abortController.signal.aborted && attemptIdRef.current === currentAttemptId) {
+          senderActiveFileRef.current = null;
           setPausedBy(null);
           setProgress((prev) => ({
             ...(prev || {}),
@@ -1559,8 +1636,8 @@ export const TransferProvider = ({ children }) => {
     setAcceptBusy(true);
 
     try {
-      const readyKey = await waitForEncryptionKey(5000);
-      if (!readyKey) {
+      // Check key synchronously first so showSaveFilePicker keeps transient user click activation!
+      if (!aesKeyRef.current) {
         setAcceptBusy(false);
         setError('Waiting for end-to-end encryption key exchange. Try accepting again in a moment.');
         return;
@@ -1576,6 +1653,15 @@ export const TransferProvider = ({ children }) => {
           return;
         }
         preopenedWriters = new Map();
+      }
+
+      if (preopenedWriters.size === 0 && transfer.totalSize > 0) {
+        const quota = await checkMobileStorageQuota(transfer.totalSize);
+        if (!quota.ok) {
+          setAcceptBusy(false);
+          setError('Not enough free browser storage space to receive this file safely. Free space and retry.');
+          return;
+        }
       }
 
       await stopActiveStreams();

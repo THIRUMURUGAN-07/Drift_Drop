@@ -66,3 +66,28 @@ export const googleAuthValidator = [
     .matches(/^[a-zA-Z0-9_]+$/)
     .withMessage('Username may only contain letters, numbers, and underscores'),
 ];
+
+export const verifyEmailValidator = [
+  body('email')
+    .trim()
+    .notEmpty()
+    .withMessage('Email is required')
+    .isEmail()
+    .withMessage('Please provide a valid email address')
+    .normalizeEmail(EMAIL_NORMALIZE_OPTS),
+
+  body('otp')
+    .trim()
+    .matches(/^\d{6}$/)
+    .withMessage('Verification code must be a 6-digit number'),
+];
+
+export const resendVerificationValidator = [
+  body('email')
+    .trim()
+    .notEmpty()
+    .withMessage('Email is required')
+    .isEmail()
+    .withMessage('Please provide a valid email address')
+    .normalizeEmail(EMAIL_NORMALIZE_OPTS),
+];

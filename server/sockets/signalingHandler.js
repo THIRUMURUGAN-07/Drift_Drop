@@ -127,7 +127,7 @@ const registerSignalingHandler = (io) => {
       if (!user) {
         return next(new Error('Authentication error: user not found'));
       }
-      if (!user.isEmailVerified) {
+      if (process.env.REQUIRE_EMAIL_VERIFICATION !== 'false' && !user.isEmailVerified) {
         return next(new Error('Authentication error: account email not verified'));
       }
 

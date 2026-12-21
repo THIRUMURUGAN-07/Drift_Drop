@@ -44,7 +44,7 @@ const userSchema = new mongoose.Schema(
     },
     isEmailVerified: {
       type: Boolean,
-      default: true,
+      default: false,
     },
     emailOtpHash: {
       type: String,
@@ -61,7 +61,7 @@ const userSchema = new mongoose.Schema(
       default: 0,
       select: false,
     },
-    lastOtpSentAt: {
+    emailOtpLastSentAt: {
       type: Date,
       default: null,
       select: false,

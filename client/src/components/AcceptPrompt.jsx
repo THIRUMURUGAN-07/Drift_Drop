@@ -75,7 +75,9 @@ const AcceptPrompt = ({ transfer, hasDecryptionKey, onAccept, onDecline, busy })
         <span>
           {supportsFilePicker
             ? 'Direct Device Storage enabled: clicking Accept lets you save directly to disk without buffering in memory.'
-            : 'Direct browser download active: decrypted packets will save automatically once complete.'}
+            : transfer.totalSize > 200 * 1024 * 1024
+              ? 'Direct Device Storage fallback active: large files stream to temporary private device storage before downloading. Keep enough free space available.'
+              : 'Direct browser download active: decrypted packets will save automatically once complete.'}
         </span>
       </div>
 
