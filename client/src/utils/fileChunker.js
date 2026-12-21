@@ -12,6 +12,88 @@ const RECEIVER_LARGE_WRITE_BYTES = 16 * 1024 * 1024; // 16 MB staging buffer (>2
 const RECEIVER_LARGE_FILE_THRESHOLD = 200 * 1024 * 1024;
 const MAX_PENDING_DISK_WRITES = 3;
 const UI_PROGRESS_THROTTLE_MS = 250;
+const RECEIVER_BATCH_COALESCE_MS = 4;
+const PERF_LOG_INTERVAL_MS = 2000;
+const ROLLING_SPEED_WINDOW_MS = 2000;
+
+const createRollingSpeedMeter = (windowMs = ROLLING_SPEED_WINDOW_MS) => {
+  const samples = [];
+  return {
+    reset: (now, currentBytes) => {
+      samples.length = 0;
+      samples.push({ t: now, bytes: currentBytes });
+    },
+    record: (now, currentBytes, remainingBytes) => {
+      samples.push({ t: now, bytes: currentBytes });
+      const cutoff = now - windowMs;
+      while (samples.length > 2 && samples[1].t <= cutoff) {
+        samples.shift();
+      }
+      const oldest = samples[0];
+      const dtSec = (now - oldest.t) / 1000;
+      const dBytes = Math.max(0, currentBytes - oldest.bytes);
+      const bytesPerSec = dtSec >= 0.05 ? dBytes / dtSec : 0;
+      const speedMBps = bytesPerSec / (1024 * 1024);
+      const etaSeconds =
+        bytesPerSec > 0 ? Math.max(0, remainingBytes / bytesPerSec) : null;
+      return { speedMBps, etaSeconds };
+    },
+  };
+};
+
+const toMBps = (bytes, ms) => (ms > 0 && bytes > 0 ? Number((bytes / (1024 * 1024) / (ms / 1000)).toFixed(2)) : 0);
+
+const buildPerfRow = async ({
+  direction,
+  status,
+  getTransportStats,
+  chunkBytes,
+  bufferedAmountBytes = 0,
+  bufferWaitMs = 0,
+  queueFullRetries = 0,
+  readBytes = 0,
+  readMs = 0,
+  cryptoBytes = 0,
+  cryptoMs = 0,
+  sendMBps = 0,
+  writeBytes = 0,
+  writeMs = 0,
+  decryptBatchCount = 0,
+  decryptPacketCount = 0,
+  storageMode = 'n/a',
+  bytesSent = 0,
+  bytesReceived = 0,
+}) => {
+  const net = getTransportStats ? await getTransportStats().catch(() => null) : null;
+  return {
+    direction,
+    status,
+    route: net?.route || 'unknown',
+    protocol: net?.protocol || 'unknown',
+    relayProtocol: net?.relayProtocol || 'n/a',
+    remoteRelayProtocol: net?.remoteRelayProtocol || 'n/a',
+    localType: net?.localType || 'unknown',
+    remoteType: net?.remoteType || 'unknown',
+    rttMs: net?.rttMs ?? null,
+    availableOutgoingBitrateMbps: net?.availableOutgoingBitrateMbps ?? null,
+    packetsLost: net?.packetsLost ?? null,
+    retransmits: net?.retransmits ?? 0,
+    sctpMaxMessageSize: net?.sctpMaxMessageSize ?? null,
+    chunkBytes,
+    bufferedAmountMB: Number((bufferedAmountBytes / (1024 * 1024)).toFixed(2)),
+    bufferWaitMs: Math.round(bufferWaitMs),
+    queueFullRetries,
+    readMBps: toMBps(readBytes, readMs),
+    cryptoMBps: toMBps(cryptoBytes, cryptoMs),
+    sendMBps: Number((sendMBps || 0).toFixed(2)),
+    writeMBps: toMBps(writeBytes, writeMs),
+    packetsPerDecryptBatch:
+      decryptBatchCount > 0 ? Number((decryptPacketCount / decryptBatchCount).toFixed(2)) : 0,
+    storageMode,
+    bytesSent,
+    bytesReceived,
+  };
+};
 
 export const sanitizeFileName = (rawName) => {
   const cleaned = String(rawName || 'received_file')
@@ -305,7 +387,7 @@ export const safeSendControl = (dataChannel, payloadObj, signal) => {
   }
 };
 
-const sendPacketWithRetry = async (dataChannel, packetBuffer, signal, pauseController) => {
+const sendPacketWithRetry = async (dataChannel, packetBuffer, signal, pauseController, perf) => {
   const maxAttempts = 4; // Initial attempt + up to 3 targeted retries on send-queue overflow
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     if (pauseController) {
@@ -316,7 +398,9 @@ const sendPacketWithRetry = async (dataChannel, packetBuffer, signal, pauseContr
     }
 
     if (dataChannel.bufferedAmount + packetBuffer.byteLength > BUFFER_HIGH_WATER_MARK) {
+      const waitStart = performance.now();
       await waitForBufferDrain(dataChannel, packetBuffer.byteLength, signal);
+      if (perf) perf.bufferWaitMs += performance.now() - waitStart;
     }
 
     if (signal?.aborted || dataChannel.readyState !== 'open') {
@@ -335,8 +419,11 @@ const sendPacketWithRetry = async (dataChannel, packetBuffer, signal, pauseContr
         throw err;
       }
 
+      if (perf) perf.queueFullRetries += 1;
       await sleep(40);
+      const waitStart = performance.now();
       await waitForBufferDrain(dataChannel, packetBuffer.byteLength, signal);
+      if (perf) perf.bufferWaitMs += performance.now() - waitStart;
     }
   }
   return false;
@@ -354,6 +441,7 @@ export const sendFilesOverChannel = async ({
   peerConnection: initialPeerConnection,
   getPeerConnection,
   getPeerMaxMessageSize,
+  getTransportStats,
   batchId,
   fileEntries,
   aesKey,
@@ -395,7 +483,48 @@ export const sendFilesOverChannel = async ({
   let bytesSent = 0;
   let chunksSent = 0;
   let lastUiEmitAt = 0;
+  let lastPerfLogAt = 0;
+  let lastSpeedMBps = 0;
+  let wasPaused = false;
   const startTime = performance.now();
+  const speedMeter = createRollingSpeedMeter(ROLLING_SPEED_WINDOW_MS);
+  speedMeter.reset(startTime, 0);
+
+  const perf = {
+    readMs: 0,
+    readBytes: 0,
+    cryptoMs: 0,
+    cryptoBytes: 0,
+    bufferWaitMs: 0,
+    queueFullRetries: 0,
+  };
+  let finalStatus = 'COMPLETED';
+
+  const emitPerfSnapshot = async (statusLabel, asTable = false) => {
+    const row = await buildPerfRow({
+      direction: 'outgoing',
+      status: statusLabel,
+      getTransportStats,
+      chunkBytes: effectiveChunkSize,
+      bufferedAmountBytes: dataChannel.bufferedAmount || 0,
+      bufferWaitMs: perf.bufferWaitMs,
+      queueFullRetries: perf.queueFullRetries,
+      readBytes: perf.readBytes,
+      readMs: perf.readMs,
+      cryptoBytes: perf.cryptoBytes,
+      cryptoMs: perf.cryptoMs,
+      sendMBps: lastSpeedMBps,
+      storageMode: 'sender-file',
+      bytesSent,
+      bytesReceived: 0,
+    });
+    if (asTable) {
+      console.info('[PERF] Final sender benchmark:');
+      console.table([row]);
+    } else {
+      console.debug('[PERF]', row);
+    }
+  };
 
   const emitProgress = (fileName, fileIndex, force = false) => {
     if (!onProgress) return;
@@ -405,10 +534,12 @@ export const sendFilesOverChannel = async ({
 
     const pausedMs = pauseController ? pauseController.getPausedMs() : 0;
     const elapsedSeconds = Math.max(0.001, (now - startTime - pausedMs) / 1000);
-    const speedMBps = bytesSent / (1024 * 1024) / elapsedSeconds;
-    const bytesPerSec = bytesSent / elapsedSeconds;
-    const etaSeconds =
-      bytesPerSec > 0 ? Math.max(0, (totalBytes - bytesSent) / bytesPerSec) : null;
+    const { speedMBps, etaSeconds } = speedMeter.record(
+      now,
+      bytesSent,
+      Math.max(0, totalBytes - bytesSent)
+    );
+    lastSpeedMBps = speedMBps;
 
     onProgress({
       batchId,
@@ -424,6 +555,11 @@ export const sendFilesOverChannel = async ({
       elapsedSeconds,
       etaSeconds,
     });
+
+    if (now - lastPerfLogAt >= PERF_LOG_INTERVAL_MS) {
+      lastPerfLogAt = now;
+      emitPerfSnapshot('IN_PROGRESS', false).catch(() => {});
+    }
   };
 
   try {
@@ -480,13 +616,24 @@ export const sendFilesOverChannel = async ({
 
       while (nextBatchPromise) {
         if (pauseController) {
+          if (pauseController.isPaused()) wasPaused = true;
           await pauseController.waitIfPaused(signal);
+          if (wasPaused) {
+            wasPaused = false;
+            speedMeter.reset(performance.now(), bytesSent);
+          }
         }
         if (signal?.aborted || dataChannel.readyState !== 'open') {
           break;
         }
 
         const batchResult = await nextBatchPromise;
+        if (batchResult.stats) {
+          perf.readMs += batchResult.stats.readMs || 0;
+          perf.readBytes += batchResult.stats.readBytes || 0;
+          perf.cryptoMs += batchResult.stats.cryptoMs || 0;
+          perf.cryptoBytes += batchResult.stats.cryptoBytes || 0;
+        }
         fileDone = Boolean(batchResult.done);
         if (batchResult.expectedHash) {
           expectedHash = batchResult.expectedHash;
@@ -536,7 +683,8 @@ export const sendFilesOverChannel = async ({
               dataChannel,
               pkt.encryptedBuffer,
               signal,
-              pauseController
+              pauseController,
+              perf
             );
             if (!sentOk) {
               break;
@@ -558,6 +706,7 @@ export const sendFilesOverChannel = async ({
       }
 
       if (signal?.aborted || dataChannel.readyState !== 'open') {
+        finalStatus = signal?.aborted ? 'CANCELLED' : 'FAILED';
         if (signal?.aborted && dataChannel.readyState === 'open') {
           safeSendControl(dataChannel, { type: 'TRANSFER_ABORT', batchId, reason: 'Cancelled by peer' });
         }
@@ -600,8 +749,13 @@ export const sendFilesOverChannel = async ({
       signal
     );
 
+    finalStatus = 'COMPLETED';
     return { aborted: false };
+  } catch (err) {
+    finalStatus = signal?.aborted ? 'CANCELLED' : 'FAILED';
+    throw err;
   } finally {
+    await emitPerfSnapshot(finalStatus, true).catch(() => {});
     workerClient.terminate();
   }
 };
@@ -722,6 +876,7 @@ const triggerBlobDownload = (blobOrChunks, fileName, mimeType) => {
 export const attachReceiverStream = ({
   dataChannel,
   attachDirectOnMessage = true,
+  getTransportStats,
   aesKey,
   batchId,
   expectedFiles,
@@ -743,14 +898,61 @@ export const attachReceiverStream = ({
   let bytesReceived = 0;
   let chunksReceived = 0;
   let lastUiEmitAt = 0;
+  let lastPerfLogAt = 0;
+  let lastSpeedMBps = 0;
+  let lastChunkSize = CHUNK_SIZE;
   const startTime = performance.now();
+  const speedMeter = createRollingSpeedMeter(ROLLING_SPEED_WINDOW_MS);
+  speedMeter.reset(startTime, 0);
+
+  const rxPerf = {
+    cryptoMs: 0,
+    cryptoBytes: 0,
+    writeMs: 0,
+    writeBytes: 0,
+    decryptBatchCount: 0,
+    decryptPacketCount: 0,
+  };
+  let perfFinalEmitted = false;
+
+  const emitRxPerfSnapshot = async (statusLabel, asTable = false) => {
+    if (asTable) {
+      if (perfFinalEmitted) return;
+      perfFinalEmitted = true;
+    }
+    const row = await buildPerfRow({
+      direction: 'incoming',
+      status: statusLabel,
+      getTransportStats,
+      chunkBytes: lastChunkSize,
+      bufferedAmountBytes: dataChannel?.bufferedAmount || 0,
+      cryptoBytes: rxPerf.cryptoBytes,
+      cryptoMs: rxPerf.cryptoMs,
+      sendMBps: lastSpeedMBps,
+      writeBytes: rxPerf.writeBytes,
+      writeMs: rxPerf.writeMs,
+      decryptBatchCount: rxPerf.decryptBatchCount,
+      decryptPacketCount: rxPerf.decryptPacketCount,
+      storageMode: lastStorageMode,
+      bytesSent: 0,
+      bytesReceived,
+    });
+    if (asTable) {
+      console.info('[PERF] Final receiver benchmark:');
+      console.table([row]);
+    } else {
+      console.debug('[PERF]', row);
+    }
+  };
 
   let activeFile = null;
   let activeWriter = null;
   let activeOpfs = null;
   let activeFallbackChunks = null;
   let stagingBuffer = null;
+  let stagingBatchSize = RECEIVER_STANDARD_WRITE_BYTES;
   let stagingOffset = 0;
+  const bufferPool = [];
   const pendingWrites = [];
   let diskWriteError = null;
   let lastStorageMode = 'blob-fallback';
@@ -761,26 +963,45 @@ export const attachReceiverStream = ({
   let workerInitPromise = workerClient.initReceiver(aesKey);
   const eventQueue = [];
   let draining = false;
+  let coalesceTimer = null;
 
-  const enqueueDiskWrite = async (targetWriter, bufferView) => {
-    if (!targetWriter || bufferView.byteLength === 0 || aborted) return;
+  const acquireStagingBuffer = (size) => {
+    while (bufferPool.length > 0) {
+      const candidate = bufferPool.pop();
+      if (candidate.byteLength === size) {
+        return candidate;
+      }
+    }
+    return new Uint8Array(size);
+  };
+
+  // Zero-copy staging buffer rotation: pass filled buffer straight to writer and return on settle
+  const enqueueDiskWrite = async (targetWriter, bufferObj, length, recycle = false) => {
+    if (!targetWriter || length === 0 || aborted) return;
 
     while (pendingWrites.length >= MAX_PENDING_DISK_WRITES && !aborted) {
       await pendingWrites[0];
     }
     if (aborted) return;
 
-    const payloadCopy = new Uint8Array(bufferView.byteLength);
-    payloadCopy.set(bufferView);
+    const writeStart = performance.now();
+    const view = bufferObj.subarray(0, length);
 
     const writePromise = targetWriter
-      .write(payloadCopy)
+      .write(view)
+      .then(() => {
+        rxPerf.writeMs += performance.now() - writeStart;
+        rxPerf.writeBytes += length;
+      })
       .catch((err) => {
         diskWriteError = err;
       })
       .finally(() => {
         const idx = pendingWrites.indexOf(writePromise);
         if (idx !== -1) pendingWrites.splice(idx, 1);
+        if (recycle && !aborted && bufferPool.length < MAX_PENDING_DISK_WRITES) {
+          bufferPool.push(bufferObj);
+        }
       });
 
     pendingWrites.push(writePromise);
@@ -788,9 +1009,11 @@ export const attachReceiverStream = ({
 
   const flushStagingBuffer = async (targetWriter) => {
     if (!targetWriter || !stagingBuffer || stagingOffset === 0) return;
-    const view = stagingBuffer.subarray(0, stagingOffset);
+    const filledBuffer = stagingBuffer;
+    const filledLen = stagingOffset;
+    stagingBuffer = acquireStagingBuffer(stagingBatchSize);
     stagingOffset = 0;
-    await enqueueDiskWrite(targetWriter, view);
+    await enqueueDiskWrite(targetWriter, filledBuffer, filledLen, true);
   };
 
   const awaitAllDiskWrites = async () => {
@@ -810,10 +1033,12 @@ export const attachReceiverStream = ({
 
     const pausedMs = pauseController ? pauseController.getPausedMs() : 0;
     const elapsedSeconds = Math.max(0.001, (now - startTime - pausedMs) / 1000);
-    const speedMBps = bytesReceived / (1024 * 1024) / elapsedSeconds;
-    const bytesPerSec = bytesReceived / elapsedSeconds;
-    const etaSeconds =
-      bytesPerSec > 0 ? Math.max(0, (totalBytes - bytesReceived) / bytesPerSec) : null;
+    const { speedMBps, etaSeconds } = speedMeter.record(
+      now,
+      bytesReceived,
+      Math.max(0, totalBytes - bytesReceived)
+    );
+    lastSpeedMBps = speedMBps;
 
     onProgress({
       batchId,
@@ -829,13 +1054,27 @@ export const attachReceiverStream = ({
       etaSeconds,
       storageMode,
     });
+
+    if (now - lastPerfLogAt >= PERF_LOG_INTERVAL_MS) {
+      lastPerfLogAt = now;
+      emitRxPerfSnapshot('IN_PROGRESS', false).catch(() => {});
+    }
+  };
+
+  const clearCoalesceTimer = () => {
+    if (coalesceTimer) {
+      clearTimeout(coalesceTimer);
+      coalesceTimer = null;
+    }
   };
 
   const abortAllWriters = async () => {
     aborted = true;
+    clearCoalesceTimer();
     eventQueue.length = 0;
     stagingBuffer = null;
     stagingOffset = 0;
+    bufferPool.length = 0;
     await Promise.allSettled([...pendingWrites]);
     if (activeWriter) {
       await activeWriter.abort().catch(() => {});
@@ -855,6 +1094,7 @@ export const attachReceiverStream = ({
     }
     activeFallbackChunks = null;
     activeFile = null;
+    emitRxPerfSnapshot('ABORTED', true).catch(() => {});
     workerClient.terminate();
   };
 
@@ -880,6 +1120,7 @@ export const attachReceiverStream = ({
 
     if (control.type === 'TRANSFER_RESUME') {
       pauseController?.resume();
+      speedMeter.reset(performance.now(), bytesReceived);
       onRemoteResume?.(control);
       return;
     }
@@ -901,6 +1142,7 @@ export const attachReceiverStream = ({
       });
 
       if (Number.isFinite(control.chunkSize) && control.chunkSize > 0) {
+        lastChunkSize = control.chunkSize;
         totalChunks = expectedFiles.reduce(
           (sum, f) => sum + Math.max(1, Math.ceil(f.fileSize / control.chunkSize)),
           0
@@ -913,12 +1155,13 @@ export const attachReceiverStream = ({
         activeOpfs = null;
         activeFallbackChunks = null;
         lastStorageMode = 'disk-stream';
-        const batchSize =
+        stagingBatchSize =
           activeFile.fileSize > RECEIVER_LARGE_FILE_THRESHOLD
             ? RECEIVER_LARGE_WRITE_BYTES
             : RECEIVER_STANDARD_WRITE_BYTES;
-        if (!stagingBuffer || stagingBuffer.byteLength !== batchSize) {
-          stagingBuffer = new Uint8Array(batchSize);
+        if (!stagingBuffer || stagingBuffer.byteLength !== stagingBatchSize) {
+          bufferPool.length = 0;
+          stagingBuffer = acquireStagingBuffer(stagingBatchSize);
         }
       } else {
         // Mobile / non-picker fallback: try disk-backed OPFS first to avoid RAM exhaustion
@@ -928,12 +1171,13 @@ export const attachReceiverStream = ({
           activeOpfs = opfs;
           activeFallbackChunks = null;
           lastStorageMode = 'disk-stream';
-          const batchSize =
+          stagingBatchSize =
             activeFile.fileSize > RECEIVER_LARGE_FILE_THRESHOLD
               ? RECEIVER_LARGE_WRITE_BYTES
               : RECEIVER_STANDARD_WRITE_BYTES;
-          if (!stagingBuffer || stagingBuffer.byteLength !== batchSize) {
-            stagingBuffer = new Uint8Array(batchSize);
+          if (!stagingBuffer || stagingBuffer.byteLength !== stagingBatchSize) {
+            bufferPool.length = 0;
+            stagingBuffer = acquireStagingBuffer(stagingBatchSize);
           }
         } else {
           activeWriter = null;
@@ -989,6 +1233,10 @@ export const attachReceiverStream = ({
         throw new Error(failureDetail);
       }
 
+      // Capture final mode BEFORE clearing activeOpfs / activeWriter so OPFS reports 'disk-stream'
+      const finalMode = activeOpfs || activeWriter ? 'disk-stream' : 'blob-fallback';
+      lastStorageMode = finalMode;
+
       if (activeOpfs) {
         await activeWriter.close();
         const savedFile = await activeOpfs.fileHandle.getFile();
@@ -1017,7 +1265,7 @@ export const attachReceiverStream = ({
       emitProgress(
         activeFile.fileName,
         activeFile.fileIndex,
-        activeWriter ? 'disk-stream' : 'blob-fallback',
+        finalMode,
         true
       );
 
@@ -1039,6 +1287,7 @@ export const attachReceiverStream = ({
         true
       );
 
+      emitRxPerfSnapshot('COMPLETED', true).catch(() => {});
       workerClient.terminate();
 
       const allVerified =
@@ -1071,8 +1320,16 @@ export const attachReceiverStream = ({
     const packetBuffers = await Promise.all(rawItems.map((item) => toArrayBuffer(item)));
     if (aborted) return;
 
-    const { packets } = await workerClient.decryptBatch(packetBuffers);
+    const decryptResult = await workerClient.decryptBatch(packetBuffers);
     if (aborted) return;
+
+    const { packets, stats: decryptStats } = decryptResult;
+    rxPerf.decryptBatchCount += 1;
+    rxPerf.decryptPacketCount += packets.length;
+    if (decryptStats) {
+      rxPerf.cryptoMs += decryptStats.cryptoMs || 0;
+      rxPerf.cryptoBytes += decryptStats.cryptoBytes || 0;
+    }
 
     for (let i = 0; i < packets.length; i += 1) {
       const plainView = new Uint8Array(packets[i].plainBuffer);
@@ -1083,7 +1340,7 @@ export const attachReceiverStream = ({
         }
         if (plainView.byteLength >= stagingBuffer.byteLength) {
           await flushStagingBuffer(activeWriter);
-          await enqueueDiskWrite(activeWriter, plainView);
+          await enqueueDiskWrite(activeWriter, plainView, plainView.byteLength, false);
         } else {
           if (stagingOffset + plainView.byteLength > stagingBuffer.byteLength) {
             await flushStagingBuffer(activeWriter);
@@ -1147,8 +1404,24 @@ export const attachReceiverStream = ({
   const handleMessage = (rawData) => {
     if (aborted) return;
     eventQueue.push(rawData);
-    if (!draining) {
-      drainEventQueue();
+
+    // Flush immediately on control frames (FILE_END, PAUSE, ABORT, COMPLETE) or full 6-packet batch
+    if (typeof rawData === 'string' || eventQueue.length >= WORK_BATCH_SIZE) {
+      clearCoalesceTimer();
+      if (!draining) {
+        drainEventQueue();
+      }
+      return;
+    }
+
+    // Brief 4ms coalesce window lets arriving binary frames batch into parallel worker decryption
+    if (!draining && !coalesceTimer) {
+      coalesceTimer = setTimeout(() => {
+        coalesceTimer = null;
+        if (!aborted && !draining && eventQueue.length > 0) {
+          drainEventQueue();
+        }
+      }, RECEIVER_BATCH_COALESCE_MS);
     }
   };
 

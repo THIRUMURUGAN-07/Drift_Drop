@@ -64,8 +64,18 @@ const TransferProgress = ({
 
   const isCompleted = status === 'COMPLETED';
   const isPaused = status === 'PAUSED';
+  const isDisconnected =
+    !isCompleted &&
+    !isRoomReadyIdle &&
+    (connectionState === 'failed' || connectionState === 'disconnected');
   const isErrorLike =
-    status === 'FAILED' || status === 'REJECTED' || status === 'CANCELLED';
+    status === 'FAILED' || status === 'REJECTED' || status === 'CANCELLED' || isDisconnected;
+
+  const displayStatus = isDisconnected
+    ? isPaused
+      ? 'PAUSED (DISCONNECTED)'
+      : 'CONNECTION LOST'
+    : status;
 
   const canPause = Boolean(onPause) && stage === 'streaming' && status === 'IN_PROGRESS';
   const canResume = Boolean(onResume) && status === 'PAUSED';
@@ -105,7 +115,7 @@ const TransferProgress = ({
                 isCompleted || isRoomReadyIdle ? 'active' : isErrorLike ? 'failed' : 'active'
               }`}
             >
-              {status}
+              {displayStatus}
             </span>
             {tunnelPillLabel && (
               <span className="status-pill mono">{tunnelPillLabel}</span>
@@ -244,7 +254,13 @@ const TransferProgress = ({
 
         <div className="metric-box">
           <div className="metric-label">Volume</div>
-          <div className="metric-value">
+          <div
+            className="metric-value"
+            style={{
+              whiteSpace: 'nowrap',
+              fontSize: 'clamp(0.72rem, 1.9vw, 0.9rem)',
+            }}
+          >
             {formatBytes(bytesTransferred)} / {formatBytes(totalBytes)}
           </div>
         </div>
@@ -262,7 +278,7 @@ const TransferProgress = ({
           >
             <span>{formatDuration(progress?.elapsedSeconds)}</span>
             <span style={{ fontSize: '0.74rem', color: '#4E4B4B', fontWeight: 600 }}>
-              ETA {isPaused ? '--:--' : formatDuration(progress?.etaSeconds)}
+              ETA {isPaused || isDisconnected ? '--:--' : formatDuration(progress?.etaSeconds)}
             </span>
           </div>
         </div>

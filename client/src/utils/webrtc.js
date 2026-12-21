@@ -46,21 +46,40 @@ export const getIceServers = () => {
   return iceServers;
 };
 
+const getTurnSortPriority = (url) => {
+  const lower = String(url || '').toLowerCase();
+  if (lower.startsWith('turns:')) return 2;
+  if (lower.includes('transport=tcp')) return 1;
+  return 0;
+};
+
+const isValidClientIceUrl = (u) => {
+  if (typeof u !== 'string') return false;
+  const trimmed = u.trim();
+  const prefixes = ['stun:', 'stuns:', 'turn:', 'turns:'];
+  const prefix = prefixes.find((p) => trimmed.startsWith(p));
+  if (!prefix) return false;
+  const rest = trimmed.slice(prefix.length).trim();
+  if (!rest || /\s/.test(rest)) return false;
+  return rest.split(/[?:]/)[0].length >= 2;
+};
+
 const sanitizeIceServersArray = (list) => {
   if (!Array.isArray(list)) return [];
   return list
     .map((entry) => {
       if (!entry || !entry.urls) return null;
-      const urls = (Array.isArray(entry.urls) ? entry.urls : [entry.urls])
+      const rawUrls = (Array.isArray(entry.urls) ? entry.urls : [entry.urls])
         .map((u) => (typeof u === 'string' ? u.trim() : ''))
-        .filter(
-          (u) =>
-            u.startsWith('stun:') ||
-            u.startsWith('stuns:') ||
-            u.startsWith('turn:') ||
-            u.startsWith('turns:')
-        );
-      if (urls.length === 0) return null;
+        .filter(isValidClientIceUrl);
+      if (rawUrls.length === 0) return null;
+
+      // Sort TURN entries UDP-first so browsers avoid TCP-over-SCTP head-of-line collapse
+      const urls = Array.from(new Set(rawUrls))
+        .map((url, idx) => ({ url, idx, rank: getTurnSortPriority(url) }))
+        .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
+        .map((item) => item.url);
+
       const clean = { urls };
       if (entry.username) clean.username = String(entry.username);
       if (entry.credential) clean.credential = String(entry.credential);
@@ -154,6 +173,7 @@ export class PeerConnectionManager {
     this.destroyed = false;
     this.peerMaxMessageSize = null;
     this._disconnectGraceTimer = null;
+    this._disconnectRestartCooldownTimer = null;
     this._disconnectRestartAttempted = false;
 
     this.handshakeState = {
@@ -180,6 +200,10 @@ export class PeerConnectionManager {
     if (this._disconnectGraceTimer) {
       clearTimeout(this._disconnectGraceTimer);
       this._disconnectGraceTimer = null;
+    }
+    if (this._disconnectRestartCooldownTimer) {
+      clearTimeout(this._disconnectRestartCooldownTimer);
+      this._disconnectRestartCooldownTimer = null;
     }
   }
 
@@ -231,13 +255,22 @@ export class PeerConnectionManager {
         this._clearDisconnectTimer();
         this._disconnectRestartAttempted = false;
       } else if (iceState === 'disconnected') {
-        // Mobile 5G handoffs often fire transient 'disconnected' — wait 7s before one auto restart
+        // Mobile 5G handoffs often fire transient 'disconnected' — wait 7s before one auto restart per episode
         if (!this._disconnectGraceTimer && !this._disconnectRestartAttempted) {
           this._disconnectGraceTimer = setTimeout(() => {
             this._disconnectGraceTimer = null;
             if (this.destroyed || !this.pc) return;
             if (this.pc.iceConnectionState === 'disconnected') {
               this._disconnectRestartAttempted = true;
+              // Allow another recovery attempt in a future disconnect epoch after backoff cooldown
+              if (this._disconnectRestartCooldownTimer) {
+                clearTimeout(this._disconnectRestartCooldownTimer);
+              }
+              this._disconnectRestartCooldownTimer = setTimeout(() => {
+                this._disconnectRestartCooldownTimer = null;
+                this._disconnectRestartAttempted = false;
+              }, 20000);
+
               this._emitDiagnostic('Network interrupted — attempting automatic reconnect');
               if (this.isHost) {
                 this.initiateOffer({ iceRestart: true }).catch(() => {});
@@ -493,18 +526,23 @@ export class PeerConnectionManager {
     return state === 'failed' || state === 'closed';
   }
 
-  async detectConnectionRoute() {
+  async getTransportStats() {
     if (!this.pc || this.destroyed || typeof this.pc.getStats !== 'function') {
-      return '';
+      return null;
     }
     try {
       const stats = await this.pc.getStats();
       let selectedPair = null;
+      let packetsLost = null;
+      let retransmits = 0;
 
       for (const report of stats.values()) {
         if (report.type === 'transport' && report.selectedCandidatePairId) {
           selectedPair = stats.get(report.selectedCandidatePairId);
-          break;
+        } else if (report.type === 'remote-inbound-rtp' && Number.isFinite(report.packetsLost)) {
+          packetsLost = (packetsLost || 0) + report.packetsLost;
+        } else if (report.type === 'outbound-rtp' && Number.isFinite(report.retransmittedPacketsSent)) {
+          retransmits += report.retransmittedPacketsSent;
         }
       }
 
@@ -512,8 +550,7 @@ export class PeerConnectionManager {
         for (const report of stats.values()) {
           if (
             report.type === 'candidate-pair' &&
-            (report.selected === true ||
-              (report.nominated && report.state === 'succeeded'))
+            (report.selected === true || (report.nominated && report.state === 'succeeded'))
           ) {
             selectedPair = report;
             break;
@@ -521,27 +558,53 @@ export class PeerConnectionManager {
         }
       }
 
-      if (!selectedPair) return '';
+      const local = selectedPair ? stats.get(selectedPair.localCandidateId) : null;
+      const remote = selectedPair ? stats.get(selectedPair.remoteCandidateId) : null;
+      const localType = local?.candidateType || local?.type || 'unknown';
+      const remoteType = remote?.candidateType || remote?.type || 'unknown';
 
-      const local = stats.get(selectedPair.localCandidateId);
-      const remote = stats.get(selectedPair.remoteCandidateId);
-      const localType = local?.candidateType || local?.type || '';
-      const remoteType = remote?.candidateType || remote?.type || '';
-
-      let route = 'Direct Internet';
-      if (localType === 'relay' || remoteType === 'relay') {
-        route = 'Relayed';
-      } else if (localType === 'host' && remoteType === 'host') {
-        route = 'Direct LAN';
+      let route = 'unknown';
+      if (localType !== 'unknown' || remoteType !== 'unknown') {
+        if (localType === 'relay' || remoteType === 'relay') {
+          route = 'Relayed';
+        } else if (localType === 'host' && remoteType === 'host') {
+          route = 'Direct LAN';
+        } else {
+          route = 'Direct Internet';
+        }
       }
 
-      if (this.onRouteDetected) {
-        this.onRouteDetected(route);
-      }
-      return route;
+      return {
+        route,
+        protocol: local?.protocol || remote?.protocol || 'unknown',
+        relayProtocol: local?.relayProtocol || 'n/a',
+        remoteRelayProtocol: remote?.relayProtocol || 'n/a',
+        localType,
+        remoteType,
+        rttMs: Number.isFinite(selectedPair?.currentRoundTripTime)
+          ? Number((selectedPair.currentRoundTripTime * 1000).toFixed(1))
+          : null,
+        availableOutgoingBitrateMbps: Number.isFinite(selectedPair?.availableOutgoingBitrate)
+          ? Number((selectedPair.availableOutgoingBitrate / 1e6).toFixed(2))
+          : null,
+        packetsLost,
+        retransmits,
+        bytesSent: selectedPair?.bytesSent ?? null,
+        bytesReceived: selectedPair?.bytesReceived ?? null,
+        sctpMaxMessageSize: this.pc?.sctp?.maxMessageSize || null,
+      };
     } catch {
-      return '';
+      return null;
     }
+  }
+
+  async detectConnectionRoute() {
+    const info = await this.getTransportStats();
+    if (!info || info.route === 'unknown') return '';
+    if (this.onRouteDetected) {
+      this.onRouteDetected(info.route);
+    }
+    return info.route;
   }
 
   getHandshakeState() {

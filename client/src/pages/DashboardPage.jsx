@@ -17,7 +17,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
-import { useTransfer } from '../context/TransferContext.jsx';
+import { useTransfer, useTransferProgress } from '../context/TransferContext.jsx';
 import { formatBytes, formatDuration, sanitizeFileName } from '../utils/fileChunker.js';
 import FileDropzone from '../components/FileDropzone.jsx';
 import QrShareModal from '../components/QrShareModal.jsx';
@@ -66,6 +66,37 @@ const getExtBadge = (fileName) => {
   return parts.pop().slice(0, 5).toUpperCase();
 };
 
+const ActiveRoomBannerMeta = ({ peerUsername, peerStatus, status, stage, connectionState }) => {
+  const progress = useTransferProgress();
+  const isDisconnected = connectionState === 'failed' || connectionState === 'disconnected';
+  const badgeStatus =
+    isDisconnected && status === 'IN_PROGRESS'
+      ? 'CONNECTION LOST'
+      : status;
+
+  let pct = '0.0';
+  if (status === 'COMPLETED' || stage === 'completed') {
+    pct = '100';
+  } else if (progress?.totalBytes > 0) {
+    pct = Math.min(99.9, (progress.bytesTransferred / progress.totalBytes) * 100).toFixed(1);
+  }
+
+  return (
+    <span className="mono" style={{ fontSize: '0.82rem', color: '#252A36', fontWeight: 600 }}>
+      {peerUsername ? `Connected with @${peerUsername}` : peerStatus} · {badgeStatus}
+      {status !== 'READY' ? ` (${pct}%)` : ''}
+      {progress?.speedMBps && status === 'IN_PROGRESS' && !isDisconnected
+        ? ` · ${progress.speedMBps.toFixed(2)} MB/s`
+        : ''}
+    </span>
+  );
+};
+
+const LiveDashboardProgress = (props) => {
+  const progress = useTransferProgress();
+  return <TransferProgress {...props} progress={progress} />;
+};
+
 const DashboardPage = () => {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -97,7 +128,6 @@ const DashboardPage = () => {
     relayConfigured,
     retryPeerConnection,
     hashingState,
-    progress,
     verificationResults,
     acknowledged,
     ackBusy,
@@ -231,13 +261,6 @@ const DashboardPage = () => {
         ? `${onlineFriendsCount} on`
         : '';
 
-  let pct = '0.0';
-  if (status === 'COMPLETED' || stage === 'completed') {
-    pct = '100';
-  } else if (progress?.totalBytes > 0) {
-    pct = Math.min(99.9, (progress.bytesTransferred / progress.totalBytes) * 100).toFixed(1);
-  }
-
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
       {roomClosedNotice && !sessionId && (
@@ -262,11 +285,13 @@ const DashboardPage = () => {
               <Radio size={13} />
               Inside Room · {sessionId.slice(0, 8)}…
             </span>
-            <span className="mono" style={{ fontSize: '0.82rem', color: '#252A36', fontWeight: 600 }}>
-              {peerUsername ? `Connected with @${peerUsername}` : peerStatus} · {status}
-              {status !== 'READY' ? ` (${pct}%)` : ''}
-              {progress?.speedMBps && status === 'IN_PROGRESS' ? ` · ${progress.speedMBps.toFixed(2)} MB/s` : ''}
-            </span>
+            <ActiveRoomBannerMeta
+              peerUsername={peerUsername}
+              peerStatus={peerStatus}
+              status={status}
+              stage={stage}
+              connectionState={connectionState}
+            />
           </div>
 
           <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap' }}>
@@ -446,10 +471,9 @@ const DashboardPage = () => {
               {error && sessionId && !canSendInRoom && <div className="alert-error">{error}</div>}
 
               {sessionId && !incomingBatchPending && stage !== 'idle' && (
-                <TransferProgress
+                <LiveDashboardProgress
                   direction={batchDirection || 'outgoing'}
                   stage={stage}
-                  progress={progress}
                   connectionState={connectionState}
                   connectionRoute={connectionRoute}
                   status={status}

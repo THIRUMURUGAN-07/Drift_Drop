@@ -30,6 +30,7 @@ import {
 import { PeerConnectionManager, fetchIceServersConfig } from '../utils/webrtc.js';
 
 const TransferContext = createContext(null);
+const TransferProgressContext = createContext(null);
 
 const formatTimeStamp = () =>
   new Date().toLocaleTimeString([], {
@@ -512,6 +513,7 @@ export const TransferProvider = ({ children }) => {
 
       const controller = attachReceiverStream({
         attachDirectOnMessage: false,
+        getTransportStats: () => peerManagerRef.current?.getTransportStats() || Promise.resolve(null),
         aesKey: aesKeyRef.current,
         batchId: targetBatchId,
         expectedFiles,
@@ -798,6 +800,7 @@ export const TransferProvider = ({ children }) => {
           getChannel: () => peerManagerRef.current?.getLiveChannel() || dataChannelRef.current,
           getPeerConnection: () => peerManagerRef.current?.pc,
           getPeerMaxMessageSize: () => peerManagerRef.current?.peerMaxMessageSize || null,
+          getTransportStats: () => peerManagerRef.current?.getTransportStats() || Promise.resolve(null),
           batchId: payload.batchId,
           fileEntries: payload.fileEntries,
           aesKey: resolvedKey,
@@ -1930,7 +1933,6 @@ export const TransferProvider = ({ children }) => {
         relayConfigured,
         retryPeerConnection,
         hashingState,
-        progress,
         verificationResults,
         allVerified,
         acknowledged,
@@ -1958,10 +1960,14 @@ export const TransferProvider = ({ children }) => {
         clearLeftRoomGuard,
       }}
     >
-      {children}
+      <TransferProgressContext.Provider value={progress}>
+        {children}
+      </TransferProgressContext.Provider>
     </TransferContext.Provider>
   );
 };
+
+export const useTransferProgress = () => useContext(TransferProgressContext);
 
 export const useTransfer = () => {
   const ctx = useContext(TransferContext);

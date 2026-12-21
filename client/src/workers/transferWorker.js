@@ -118,20 +118,27 @@ const ensureSenderBlockForOffset = async (offset) => {
     offset >= st.currentBlockStart &&
     offset < st.currentBlockEnd
   ) {
-    return;
+    return { readMs: 0, readBytes: 0 };
   }
+
+  const readStart = performance.now();
+  let readBytes = 0;
 
   // Promote the prefetched 16 MB block and immediately prefetch the following block
   if (st.prefetchPromise && offset >= st.prefetchStart && offset < st.prefetchEnd) {
     st.currentBlock = await st.prefetchPromise;
     st.currentBlockStart = st.prefetchStart;
     st.currentBlockEnd = st.prefetchEnd;
+    readBytes = st.currentBlock.byteLength;
   } else {
     const blockEnd = Math.min(st.file.size, offset + st.alignedBlockBytes);
     st.currentBlock = await st.file.slice(offset, blockEnd).arrayBuffer();
     st.currentBlockStart = offset;
     st.currentBlockEnd = blockEnd;
+    readBytes = st.currentBlock.byteLength;
   }
+
+  const readMs = performance.now() - readStart;
 
   const nextStart = st.currentBlockEnd;
   if (nextStart < st.file.size) {
@@ -142,6 +149,8 @@ const ensureSenderBlockForOffset = async (offset) => {
   } else {
     st.prefetchPromise = null;
   }
+
+  return { readMs, readBytes };
 };
 
 const encryptBatchInWorker = async ({ id, count = 6 }) => {
@@ -159,13 +168,16 @@ const encryptBatchInWorker = async ({ id, count = 6 }) => {
       packets: [],
       done: true,
       expectedHash,
+      stats: { readMs: 0, readBytes: 0, cryptoMs: 0, cryptoBytes: 0 },
     });
     return;
   }
 
-  await ensureSenderBlockForOffset(st.nextOffset);
+  const { readMs, readBytes } = await ensureSenderBlockForOffset(st.nextOffset);
 
+  const cryptoStart = performance.now();
   const items = [];
+  let cryptoBytes = 0;
   const batchCap = Math.max(1, Math.min(8, Number(count) || 6));
 
   while (
@@ -191,6 +203,7 @@ const encryptBatchInWorker = async ({ id, count = 6 }) => {
       plainView,
     });
 
+    cryptoBytes += length;
     st.nextOffset += length;
     st.nextPacketIndex += 1;
   }
@@ -225,6 +238,7 @@ const encryptBatchInWorker = async ({ id, count = 6 }) => {
     transferList.push(outBuf);
   }
 
+  const cryptoMs = performance.now() - cryptoStart;
   const done = st.nextOffset >= st.file.size;
   let expectedHash = null;
   if (done) {
@@ -239,6 +253,7 @@ const encryptBatchInWorker = async ({ id, count = 6 }) => {
       packets,
       done,
       expectedHash,
+      stats: { readMs, readBytes, cryptoMs, cryptoBytes },
     },
     transferList
   );
@@ -252,6 +267,7 @@ const decryptBatchInWorker = async ({ id, packetBuffers }) => {
     throw new Error('Receiver file integrity state is uninitialized');
   }
 
+  const cryptoStart = performance.now();
   const items = [];
   for (let i = 0; i < packetBuffers.length; i += 1) {
     const frame = new Uint8Array(packetBuffers[i]);
@@ -289,11 +305,13 @@ const decryptBatchInWorker = async ({ id, packetBuffers }) => {
 
   const packets = [];
   const transferList = [];
+  let cryptoBytes = 0;
 
   for (let i = 0; i < items.length; i += 1) {
     const plainBuf = plainBuffers[i];
     receiverHasher.update(new Uint8Array(plainBuf));
     receiverReceivedBytes += plainBuf.byteLength;
+    cryptoBytes += plainBuf.byteLength;
     packets.push({
       packetIndex: items[i].packetIndex,
       plainBuffer: plainBuf,
@@ -301,11 +319,14 @@ const decryptBatchInWorker = async ({ id, packetBuffers }) => {
     transferList.push(plainBuf);
   }
 
+  const cryptoMs = performance.now() - cryptoStart;
+
   self.postMessage(
     {
       id,
       type: 'DECRYPT_BATCH_DONE',
       packets,
+      stats: { cryptoMs, cryptoBytes },
     },
     transferList
   );

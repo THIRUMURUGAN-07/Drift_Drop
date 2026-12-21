@@ -1,9 +1,14 @@
 import { useCallback, useState } from 'react';
 import { Lock, Send } from 'lucide-react';
-import { useTransfer } from '../context/TransferContext.jsx';
+import { useTransfer, useTransferProgress } from '../context/TransferContext.jsx';
 import FileDropzone from './FileDropzone.jsx';
 import TransferProgress from './TransferProgress.jsx';
 import AcceptPrompt from './AcceptPrompt.jsx';
+
+const LiveTransferProgress = (props) => {
+  const progress = useTransferProgress();
+  return <TransferProgress {...props} progress={progress} />;
+};
 
 /**
  * Shared inside-room workspace rendered for BOTH host (/room/:sessionId) and guest
@@ -23,7 +28,6 @@ const RoomTransferWorkspace = ({ targetSessionId }) => {
     relayConfigured,
     retryPeerConnection,
     hashingState,
-    progress,
     verificationResults,
     acknowledged,
     ackBusy,
@@ -155,10 +159,9 @@ const RoomTransferWorkspace = ({ targetSessionId }) => {
 
       {/* Keep Direct Peer-to-Peer Stream visibly rendered right below the dropzone */}
       {sessionId === targetSessionId && stage !== 'idle' && (
-        <TransferProgress
+        <LiveTransferProgress
           direction={batchDirection || 'outgoing'}
           stage={stage}
-          progress={progress}
           connectionState={connectionState}
           connectionRoute={connectionRoute}
           status={status}

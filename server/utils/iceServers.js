@@ -7,12 +7,39 @@ const DEFAULT_STUN_URLS = [
 
 const DEFAULT_TURN_TTL_SECONDS = 3600;
 
+const isValidIceUrl = (entry, allowedPrefixes) => {
+  if (!entry || typeof entry !== 'string') return false;
+  const matchedPrefix = allowedPrefixes.find((prefix) => entry.startsWith(prefix));
+  if (!matchedPrefix) return false;
+  // Require a non-empty host after the scheme (e.g., reject bare "turn:" or "turns: ")
+  const remainder = entry.slice(matchedPrefix.length).trim();
+  if (!remainder || /\s/.test(remainder)) return false;
+  const hostPart = remainder.split(/[?:]/)[0];
+  return Boolean(hostPart && hostPart.length >= 2);
+};
+
 const parseUrlList = (raw, allowedPrefixes) => {
   if (!raw || typeof raw !== 'string') return [];
   return raw
     .split(',')
     .map((entry) => entry.trim())
-    .filter((entry) => allowedPrefixes.some((prefix) => entry.startsWith(prefix)));
+    .filter((entry) => isValidIceUrl(entry, allowedPrefixes));
+};
+
+// Priority: 0 = TURN UDP (fastest, no TCP-over-SCTP collapse), 1 = TURN TCP, 2 = TURNS TLS/TCP
+const getTurnSortPriority = (url) => {
+  const lower = url.toLowerCase();
+  if (lower.startsWith('turns:')) return 2;
+  if (lower.includes('transport=tcp')) return 1;
+  return 0;
+};
+
+const sortTurnUrlsUdpFirst = (urls) => {
+  const unique = Array.from(new Set(urls));
+  return unique
+    .map((url, idx) => ({ url, idx, rank: getTurnSortPriority(url) }))
+    .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
+    .map((item) => item.url);
 };
 
 /**
@@ -28,7 +55,7 @@ export const buildIceServersConfig = () => {
     iceServers.push({ urls: uniqueStuns });
   }
 
-  const turnUrls = parseUrlList(process.env.TURN_URLS, ['turn:', 'turns:']);
+  const turnUrls = sortTurnUrlsUdpFirst(parseUrlList(process.env.TURN_URLS, ['turn:', 'turns:']));
   const staticAuthSecret = (process.env.TURN_STATIC_AUTH_SECRET || '').trim();
   const staticUsername = (process.env.TURN_USERNAME || '').trim();
   const staticCredential = (process.env.TURN_CREDENTIAL || '').trim();
