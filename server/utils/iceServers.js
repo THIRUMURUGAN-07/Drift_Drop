@@ -7,9 +7,22 @@ const DEFAULT_STUN_URLS = [
 
 const DEFAULT_TURN_TTL_SECONDS = 3600;
 
+const stripQuotes = (value) => {
+  let result = String(value ?? '').trim();
+  while (
+    result.length >= 2 &&
+    ((result.startsWith('"') && result.endsWith('"')) ||
+      (result.startsWith("'") && result.endsWith("'")))
+  ) {
+    result = result.slice(1, -1).trim();
+  }
+  return result;
+};
+
 const isValidIceUrl = (entry, allowedPrefixes) => {
   if (!entry || typeof entry !== 'string') return false;
-  const matchedPrefix = allowedPrefixes.find((prefix) => entry.startsWith(prefix));
+  const lower = entry.toLowerCase();
+  const matchedPrefix = allowedPrefixes.find((prefix) => lower.startsWith(prefix));
   if (!matchedPrefix) return false;
   // Require a non-empty host after the scheme (e.g., reject bare "turn:" or "turns: ")
   const remainder = entry.slice(matchedPrefix.length).trim();
@@ -20,9 +33,23 @@ const isValidIceUrl = (entry, allowedPrefixes) => {
 
 const parseUrlList = (raw, allowedPrefixes) => {
   if (!raw || typeof raw !== 'string') return [];
-  return raw
-    .split(',')
-    .map((entry) => entry.trim())
+  const cleaned = stripQuotes(raw);
+  if (!cleaned) return [];
+
+  let entries;
+  if (cleaned.startsWith('[') && cleaned.endsWith(']')) {
+    try {
+      const parsed = JSON.parse(cleaned);
+      entries = Array.isArray(parsed) ? parsed : [];
+    } catch {
+      entries = cleaned.slice(1, -1).split(',');
+    }
+  } else {
+    entries = cleaned.split(/[\s,]+/);
+  }
+
+  return entries
+    .map((entry) => stripQuotes(entry))
     .filter((entry) => isValidIceUrl(entry, allowedPrefixes));
 };
 
@@ -56,9 +83,9 @@ export const buildIceServersConfig = () => {
   }
 
   const turnUrls = sortTurnUrlsUdpFirst(parseUrlList(process.env.TURN_URLS, ['turn:', 'turns:']));
-  const staticAuthSecret = (process.env.TURN_STATIC_AUTH_SECRET || '').trim();
-  const staticUsername = (process.env.TURN_USERNAME || '').trim();
-  const staticCredential = (process.env.TURN_CREDENTIAL || '').trim();
+  const staticAuthSecret = stripQuotes(process.env.TURN_STATIC_AUTH_SECRET);
+  const staticUsername = stripQuotes(process.env.TURN_USERNAME);
+  const staticCredential = stripQuotes(process.env.TURN_CREDENTIAL);
 
   let relayConfigured = false;
   const ttl = DEFAULT_TURN_TTL_SECONDS;
@@ -101,6 +128,8 @@ export const buildIceServersConfig = () => {
   return {
     iceServers,
     relayConfigured,
+    stunCount: uniqueStuns.length,
+    turnCount: turnUrls.length,
     ttl,
     expiresAt,
   };

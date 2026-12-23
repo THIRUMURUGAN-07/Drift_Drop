@@ -56,12 +56,47 @@ const getTurnSortPriority = (url) => {
 const isValidClientIceUrl = (u) => {
   if (typeof u !== 'string') return false;
   const trimmed = u.trim();
+  const lower = trimmed.toLowerCase();
   const prefixes = ['stun:', 'stuns:', 'turn:', 'turns:'];
-  const prefix = prefixes.find((p) => trimmed.startsWith(p));
+  const prefix = prefixes.find((p) => lower.startsWith(p));
   if (!prefix) return false;
   const rest = trimmed.slice(prefix.length).trim();
   if (!rest || /\s/.test(rest)) return false;
   return rest.split(/[?:]/)[0].length >= 2;
+};
+
+const countIceUrlTypes = (servers) => {
+  let stunCount = 0;
+  let turnCount = 0;
+  if (!Array.isArray(servers)) return { stunCount, turnCount };
+  for (const entry of servers) {
+    const urls = Array.isArray(entry?.urls) ? entry.urls : entry?.urls ? [entry.urls] : [];
+    for (const url of urls) {
+      const lower = String(url || '').toLowerCase();
+      if (lower.startsWith('turn:') || lower.startsWith('turns:')) turnCount += 1;
+      else if (lower.startsWith('stun:') || lower.startsWith('stuns:')) stunCount += 1;
+    }
+  }
+  return { stunCount, turnCount };
+};
+
+const extractSafeIceHost = (rawUrl) => {
+  const value = String(rawUrl || '').trim();
+  if (!value) return 'unknown';
+  const withoutScheme = value.replace(/^(stun|stuns|turn|turns):/i, '');
+  const hostPort = withoutScheme.split('?')[0].split('@').pop();
+  return hostPort || 'unknown';
+};
+
+const isBundleOrContentError = (err) => {
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    err?.name === 'InvalidStateError' ||
+    msg.includes('bundle') ||
+    msg.includes('error_content') ||
+    msg.includes('m-line') ||
+    msg.includes('session description')
+  );
 };
 
 const sanitizeIceServersArray = (list) => {
@@ -126,18 +161,26 @@ export const fetchIceServersConfig = async (forceRefresh = false) => {
     }
 
     const ttlMs = Number.isFinite(data?.ttl) ? data.ttl * 1000 : 3600 * 1000;
-    cachedIceConfig = { iceServers: finalServers, relayConfigured };
+    const counts = countIceUrlTypes(finalServers);
+    cachedIceConfig = {
+      iceServers: finalServers,
+      relayConfigured,
+      stunCount: counts.stunCount,
+      turnCount: counts.turnCount,
+    };
     cachedIceExpiresAt = Number.isFinite(data?.expiresAt) ? data.expiresAt : Date.now() + ttlMs;
     return cachedIceConfig;
   }
 
   const fallback = sanitizeIceServersArray(getIceServers());
-  const hasTurn = fallback.some((entry) =>
-    entry.urls.some((u) => u.startsWith('turn:') || u.startsWith('turns:'))
-  );
+  const counts = countIceUrlTypes(fallback);
+  const finalFallback = fallback.length > 0 ? fallback : [{ urls: DEFAULT_STUN_URLS }];
+  const finalCounts = countIceUrlTypes(finalFallback);
   cachedIceConfig = {
-    iceServers: fallback.length > 0 ? fallback : [{ urls: DEFAULT_STUN_URLS }],
-    relayConfigured: hasTurn,
+    iceServers: finalFallback,
+    relayConfigured: counts.turnCount > 0,
+    stunCount: finalCounts.stunCount,
+    turnCount: finalCounts.turnCount,
   };
   // Short 10s negative cache on transient endpoint failure
   cachedIceExpiresAt = Date.now() + 10 * 1000;
@@ -181,14 +224,21 @@ export class PeerConnectionManager {
     this.pc = null;
     this.dataChannel = null;
     this.pendingCandidates = [];
-    this.remoteDescSet = false;
     this.makingOffer = false;
+    this._negotiationPromise = null;
+    this._isRebuilding = false;
+    this._pcGeneration = 0;
+    this._localCandidateCounts = { host: 0, srflx: 0, relay: 0 };
+    this._localPathsLogged = false;
+    this._seenIceErrors = new Set();
+    this._iceRestartFailedOnce = false;
     this.destroyed = false;
     this.peerMaxMessageSize = null;
     this._disconnectGraceTimer = null;
     this._disconnectRestartCooldownTimer = null;
     this._disconnectRestartAttempted = false;
     this.lastValidRouteInfo = null;
+    this._iceConfigLogged = false;
 
     this.handshakeState = {
       offerSent: false,
@@ -221,9 +271,42 @@ export class PeerConnectionManager {
     }
   }
 
+  _logLocalCandidateSummary(force = false) {
+    if (this._localPathsLogged) return;
+    const { host, srflx, relay } = this._localCandidateCounts;
+    const total = host + srflx + relay;
+    if (!force && total === 0) return;
+    this._localPathsLogged = true;
+    const level = relay === 0 && !this.relayConfigured ? 'info' : 'info';
+    this._emitDiagnostic(
+      `Local paths gathered: host=${host}, srflx=${srflx}, relay=${relay}`,
+      level
+    );
+  }
+
+  _logPathDiagnostic(label) {
+    this.getTransportStats()
+      .then((info) => {
+        if (this.destroyed) return;
+        if (!info || info.route === 'unknown') {
+          this._emitDiagnostic(`${label}: no active path negotiated yet`, 'info');
+          return;
+        }
+        this._emitDiagnostic(
+          `${label}: ${info.route} (${info.protocol}, relay=${info.relayProtocol}, ${info.localType}->${info.remoteType})`,
+          'info'
+        );
+      })
+      .catch(() => {});
+  }
+
   _createPeerConnection() {
-    this.remoteDescSet = false;
+    this._pcGeneration += 1;
+    const myGen = this._pcGeneration;
     this.pendingCandidates = [];
+    this._localCandidateCounts = { host: 0, srflx: 0, relay: 0 };
+    this._localPathsLogged = false;
+    this._seenIceErrors.clear();
     this._clearDisconnectTimer();
 
     const fallbackServers = cachedIceConfig?.iceServers || getIceServers();
@@ -232,51 +315,106 @@ export class PeerConnectionManager {
         ? this.customIceServers
         : fallbackServers;
 
-    this.pc = new RTCPeerConnection({
+    if (!this._iceConfigLogged) {
+      this._iceConfigLogged = true;
+      const { stunCount, turnCount } = countIceUrlTypes(iceServers);
+      if (turnCount === 0) {
+        this._emitDiagnostic(
+          `ICE config loaded: ${stunCount} STUN, 0 TURN (direct only — relay unavailable)`,
+          'info'
+        );
+      } else {
+        this._emitDiagnostic(
+          `ICE config loaded: ${stunCount} STUN, ${turnCount} TURN`,
+          'info'
+        );
+      }
+    }
+
+    // Use default 'balanced' bundlePolicy (avoid 'max-bundle' ERROR_CONTENT on data-channel restarts)
+    const pc = new RTCPeerConnection({
       iceServers,
       iceTransportPolicy: 'all',
-      bundlePolicy: 'max-bundle',
       iceCandidatePoolSize: 4,
     });
+    this.pc = pc;
 
-    this.pc.onicecandidate = (event) => {
-      if (event.candidate && this.socket && !this.destroyed) {
-        this.socket.emit('ice-candidate', {
-          sessionId: this.sessionId,
-          candidate: event.candidate.toJSON ? event.candidate.toJSON() : event.candidate,
-        });
+    pc.onicecandidate = (event) => {
+      if (this.destroyed || this._pcGeneration !== myGen) return;
+      if (event.candidate) {
+        const type = event.candidate.type || '';
+        if (type === 'host' || type === 'srflx' || type === 'relay') {
+          this._localCandidateCounts[type] += 1;
+        }
+        if (this.socket) {
+          this.socket.emit('ice-candidate', {
+            sessionId: this.sessionId,
+            candidate: event.candidate.toJSON ? event.candidate.toJSON() : event.candidate,
+          });
+        }
+      } else {
+        this._logLocalCandidateSummary(true);
       }
     };
 
-    this.pc.onconnectionstatechange = () => {
-      if (!this.pc || this.destroyed) return;
+    pc.onicecandidateerror = (event) => {
+      if (this.destroyed || this._pcGeneration !== myGen) return;
+      const code = event?.errorCode || 0;
+      const safeHost = extractSafeIceHost(event?.url);
+      const key = `${code}:${safeHost}`;
+      if (this._seenIceErrors.has(key)) return;
+      this._seenIceErrors.add(key);
+      // Skip noisy generic STUN IPv6/unreachable probes (701) only after recording once per host
+      this._emitDiagnostic(
+        `ICE server error (${code}) from ${safeHost}`,
+        code === 401 || code === 403 ? 'error' : 'info'
+      );
+    };
+
+    pc.onicegatheringstatechange = () => {
+      if (this.destroyed || this._pcGeneration !== myGen || !this.pc) return;
+      if (this.pc.iceGatheringState === 'complete') {
+        this._logLocalCandidateSummary(true);
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (this.destroyed || this._pcGeneration !== myGen || !this.pc) return;
       const state = this.pc.connectionState;
       this.handshakeState.connectionState = state;
       if (state === 'connected') {
+        this._iceRestartFailedOnce = false;
+        this._clearDisconnectTimer();
         this.detectConnectionRoute().catch(() => {});
+      } else if (state === 'failed') {
+        this._logLocalCandidateSummary(true);
+        this._logPathDiagnostic('Connection failed');
       }
       if (this.onStateChange) {
         this.onStateChange(state);
       }
     };
 
-    this.pc.oniceconnectionstatechange = () => {
-      if (!this.pc || this.destroyed) return;
+    pc.oniceconnectionstatechange = () => {
+      if (this.destroyed || this._pcGeneration !== myGen || !this.pc) return;
       const iceState = this.pc.iceConnectionState;
       this.handshakeState.iceState = iceState;
 
       if (iceState === 'connected' || iceState === 'completed') {
         this._clearDisconnectTimer();
         this._disconnectRestartAttempted = false;
+        this._iceRestartFailedOnce = false;
+        this._logLocalCandidateSummary(false);
       } else if (iceState === 'disconnected') {
+        this._logLocalCandidateSummary(true);
+        this._logPathDiagnostic('Path interrupted');
         // Mobile 5G handoffs often fire transient 'disconnected' — wait 7s before one auto restart per episode
         if (!this._disconnectGraceTimer && !this._disconnectRestartAttempted) {
           this._disconnectGraceTimer = setTimeout(() => {
             this._disconnectGraceTimer = null;
-            if (this.destroyed || !this.pc) return;
+            if (this.destroyed || this._pcGeneration !== myGen || !this.pc) return;
             if (this.pc.iceConnectionState === 'disconnected') {
               this._disconnectRestartAttempted = true;
-              // Allow another recovery attempt in a future disconnect epoch after backoff cooldown
               if (this._disconnectRestartCooldownTimer) {
                 clearTimeout(this._disconnectRestartCooldownTimer);
               }
@@ -316,8 +454,8 @@ export class PeerConnectionManager {
     };
 
     // Guest receives the persistent bidirectional 'drift-data' channel created by Host
-    this.pc.ondatachannel = (event) => {
-      if (this.destroyed) return;
+    pc.ondatachannel = (event) => {
+      if (this.destroyed || this._pcGeneration !== myGen) return;
       this._attachDataChannel(event.channel, 'incoming');
     };
   }
@@ -406,6 +544,7 @@ export class PeerConnectionManager {
       if (sessionId !== this.sessionId || !sdp || this.destroyed) return;
       try {
         this.handshakeState.offerReceived = true;
+        this._clearDisconnectTimer();
         this._emitDiagnostic('Handshake offer received');
 
         if (!this.pc || this.pc.connectionState === 'closed' || this.pc.signalingState === 'closed') {
@@ -417,20 +556,22 @@ export class PeerConnectionManager {
           try {
             await this.pc.setLocalDescription({ type: 'rollback' });
           } catch {
-            // Ignore if rollback is unsupported or unnecessary
+            // If rollback fails, rebuild cleanly before applying the remote offer
+            this._recreatePeerConnectionOnly();
           }
         }
 
-        await this.pc.setRemoteDescription(new RTCSessionDescription(sdp));
-        this.remoteDescSet = true;
+        const activePc = this.pc;
+        await activePc.setRemoteDescription(new RTCSessionDescription(sdp));
         await this._flushPendingCandidates();
 
-        const answer = await this.pc.createAnswer();
-        await this.pc.setLocalDescription(answer);
+        const answer = await activePc.createAnswer();
+        await activePc.setLocalDescription(answer);
 
+        if (this.destroyed || this.pc !== activePc) return;
         this.socket.emit('answer', {
           sessionId: this.sessionId,
-          sdp: this.pc.localDescription,
+          sdp: activePc.localDescription,
         });
         this.handshakeState.answerSent = true;
         this._emitDiagnostic('Handshake answer sent');
@@ -443,17 +584,22 @@ export class PeerConnectionManager {
     this._onAnswer = async ({ sessionId, sdp }) => {
       if (sessionId !== this.sessionId || !sdp || this.destroyed || !this.pc) return;
       try {
+        this._clearDisconnectTimer();
         this.handshakeState.answerReceived = true;
         this._emitDiagnostic('Handshake answer received');
 
         if (this.pc.signalingState === 'have-local-offer') {
           await this.pc.setRemoteDescription(new RTCSessionDescription(sdp));
-          this.remoteDescSet = true;
           await this._flushPendingCandidates();
         }
       } catch (err) {
         this._emitDiagnostic(`Handshake answer apply error: ${err?.message || 'failed'}`, 'error');
-        if (this.onError) this.onError(err);
+        if (isBundleOrContentError(err)) {
+          this._emitDiagnostic('Rebuilding peer connection after incompatible SDP answer', 'info');
+          this.initiateOffer({ iceRestart: false, forceRebuild: true }).catch(() => {});
+        } else if (this.onError) {
+          this.onError(err);
+        }
       }
     };
 
@@ -464,7 +610,7 @@ export class PeerConnectionManager {
         return;
       }
 
-      if (!this.pc || !this.remoteDescSet) {
+      if (!this.pc || !this.pc.remoteDescription || !this.pc.remoteDescription.type) {
         this.pendingCandidates.push(candidate);
         return;
       }
@@ -482,7 +628,7 @@ export class PeerConnectionManager {
   }
 
   async _flushPendingCandidates() {
-    if (!this.pc || !this.remoteDescSet) return;
+    if (!this.pc || !this.pc.remoteDescription || !this.pc.remoteDescription.type) return;
     while (this.pendingCandidates.length > 0) {
       const candidate = this.pendingCandidates.shift();
       if (!candidate || (typeof candidate === 'object' && !candidate.candidate)) {
@@ -497,33 +643,42 @@ export class PeerConnectionManager {
   }
 
   _recreatePeerConnectionOnly() {
-    this._clearDisconnectTimer();
+    if (this._isRebuilding) return;
+    this._isRebuilding = true;
     try {
-      if (this.dataChannel) {
-        this.dataChannel.onopen = null;
-        this.dataChannel.onclose = null;
-        this.dataChannel.onerror = null;
-        this.dataChannel.onmessage = null;
-        if (this.dataChannel.readyState !== 'closed') {
-          this.dataChannel.close();
+      this._clearDisconnectTimer();
+      try {
+        if (this.dataChannel) {
+          this.dataChannel.onopen = null;
+          this.dataChannel.onclose = null;
+          this.dataChannel.onerror = null;
+          this.dataChannel.onmessage = null;
+          if (this.dataChannel.readyState !== 'closed') {
+            this.dataChannel.close();
+          }
         }
+      } catch {
+        // Ignore
       }
-    } catch {
-      // Ignore
-    }
-    try {
-      if (this.pc) {
-        this.pc.onicecandidate = null;
-        this.pc.onconnectionstatechange = null;
-        this.pc.oniceconnectionstatechange = null;
-        this.pc.ondatachannel = null;
-        this.pc.close();
+      try {
+        if (this.pc) {
+          this.pc.onicecandidate = null;
+          this.pc.onicecandidateerror = null;
+          this.pc.onicegatheringstatechange = null;
+          this.pc.onconnectionstatechange = null;
+          this.pc.oniceconnectionstatechange = null;
+          this.pc.ondatachannel = null;
+          this.pc.close();
+        }
+      } catch {
+        // Ignore
       }
-    } catch {
-      // Ignore
+      this.dataChannel = null;
+      this.pendingCandidates = [];
+      this._createPeerConnection();
+    } finally {
+      this._isRebuilding = false;
     }
-    this.dataChannel = null;
-    this._createPeerConnection();
   }
 
   getLiveChannel() {
@@ -623,62 +778,119 @@ export class PeerConnectionManager {
   }
 
   /**
-   * Host creates the single persistent bidirectional 'drift-data' channel (unless already open)
-   * and sends an SDP offer. Supports { iceRestart: true } for recovery without recreating PC.
+   * Host creates the single persistent bidirectional 'drift-data' channel and sends a
+   * serialized SDP offer. Await setLocalDescription BEFORE emitting or logging.
+   * Escalates cleanly to a fresh RTCPeerConnection if iceRestart hits ERROR_CONTENT/BUNDLE errors.
    */
-  async initiateOffer({ iceRestart = false } = {}) {
+  async initiateOffer({ iceRestart = false, forceRebuild = false } = {}) {
     if (this.destroyed) {
       throw new Error('Peer connection manager has been closed');
     }
 
-    if (this.makingOffer && !iceRestart) {
-      return this.dataChannel;
+    // Serialize all offers so overlapping retries never collide mid-negotiation
+    if (this._negotiationPromise) {
+      return this._negotiationPromise;
     }
 
-    // If PC failed/closed completely, recreate a fresh RTCPeerConnection
-    if (!this.pc || this.pc.connectionState === 'failed' || this.pc.connectionState === 'closed') {
-      this._recreatePeerConnectionOnly();
-    }
+    const execute = async () => {
+      this.makingOffer = true;
+      this._clearDisconnectTimer();
 
-    // Create the single persistent channel only if absent or closed
-    if (!this.dataChannel || this.dataChannel.readyState === 'closed') {
-      const channel = this.pc.createDataChannel('drift-data', {
-        ordered: true,
-      });
-      this._attachDataChannel(channel, 'outgoing');
-    }
+      const attemptOfferOnPc = async (restartFlag) => {
+        const activePc = this.pc;
+        if (!activePc || activePc.connectionState === 'closed') {
+          throw new Error('Peer connection closed before creating offer');
+        }
 
-    // If signaling got stuck in have-local-offer during an iceRestart, rollback first
-    if (iceRestart && this.pc.signalingState !== 'stable') {
+        const offer = await activePc.createOffer(restartFlag ? { iceRestart: true } : undefined);
+        if (!offer?.sdp || !offer.sdp.includes('m=application')) {
+          throw new Error('Generated offer SDP is missing data channel media line');
+        }
+        await activePc.setLocalDescription(offer);
+        if (this.destroyed || this.pc !== activePc) return false;
+
+        this.socket.emit('offer', {
+          sessionId: this.sessionId,
+          sdp: activePc.localDescription,
+        });
+        this.handshakeState.offerSent = true;
+        this._emitDiagnostic(
+          restartFlag ? 'Handshake offer sent (connection retry)' : 'Handshake offer sent'
+        );
+        return true;
+      };
+
+      const rebuildFreshAndOffer = async (reasonMsg) => {
+        if (reasonMsg) {
+          this._emitDiagnostic(reasonMsg, 'info');
+        }
+        this._recreatePeerConnectionOnly();
+        const freshChannel = this.pc.createDataChannel('drift-data', { ordered: true });
+        this._attachDataChannel(freshChannel, 'outgoing');
+        this._iceRestartFailedOnce = false;
+        await attemptOfferOnPc(false);
+      };
+
       try {
-        await this.pc.setLocalDescription({ type: 'rollback' });
-      } catch {
-        // Ignore rollback failure and recreate if needed
-        if (this.pc.signalingState !== 'stable') {
-          this._recreatePeerConnectionOnly();
+        const needsRebuild =
+          forceRebuild ||
+          !this.pc ||
+          this.pc.connectionState === 'failed' ||
+          this.pc.connectionState === 'closed' ||
+          (iceRestart && this._iceRestartFailedOnce);
+
+        if (needsRebuild) {
+          await rebuildFreshAndOffer(
+            forceRebuild ? 'Rebuilding fresh peer connection…' : ''
+          );
+          return this.dataChannel;
+        }
+
+        // Never call createDataChannel again on a live reconnect unless channel is absent/closed
+        const hasLiveChannel =
+          Boolean(this.dataChannel) && this.dataChannel.readyState !== 'closed';
+        if (!hasLiveChannel) {
+          if (this.pc.signalingState !== 'stable') {
+            await rebuildFreshAndOffer('Rebuilding fresh peer connection for data channel…');
+            return this.dataChannel;
+          }
           const channel = this.pc.createDataChannel('drift-data', { ordered: true });
           this._attachDataChannel(channel, 'outgoing');
         }
+
+        // Do not call createOffer({ iceRestart: true }) unless signalingState is stable
+        if (this.pc.signalingState !== 'stable') {
+          if (!iceRestart) {
+            return this.dataChannel;
+          }
+          await rebuildFreshAndOffer('Signaling busy during retry — rebuilding fresh peer connection…');
+          return this.dataChannel;
+        }
+
+        try {
+          await attemptOfferOnPc(iceRestart);
+        } catch (err) {
+          if (iceRestart || isBundleOrContentError(err)) {
+            this._iceRestartFailedOnce = true;
+            await rebuildFreshAndOffer(
+              'Reconnect offer rejected — rebuilding fresh peer connection…'
+            );
+          } else {
+            throw err;
+          }
+        }
+
+        return this.dataChannel;
+      } finally {
+        this.makingOffer = false;
       }
-    }
+    };
 
-    try {
-      this.makingOffer = true;
-      const offer = await this.pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
-      await this.pc.setLocalDescription(offer);
+    this._negotiationPromise = execute().finally(() => {
+      this._negotiationPromise = null;
+    });
 
-      this.socket.emit('offer', {
-        sessionId: this.sessionId,
-        sdp: this.pc.localDescription,
-      });
-      this.handshakeState.offerSent = true;
-      this._emitDiagnostic(
-        iceRestart ? 'Handshake offer sent (connection retry)' : 'Handshake offer sent'
-      );
-      return this.dataChannel;
-    } finally {
-      this.makingOffer = false;
-    }
+    return this._negotiationPromise;
   }
 
   /**
@@ -698,12 +910,18 @@ export class PeerConnectionManager {
     if (clean.length > 0) {
       this.customIceServers = clean;
       this.relayConfigured = Boolean(relayConfigured);
+      const { stunCount, turnCount } = countIceUrlTypes(clean);
+      this._emitDiagnostic(
+        turnCount === 0
+          ? `ICE config updated: ${stunCount} STUN, 0 TURN (direct only)`
+          : `ICE config updated: ${stunCount} STUN, ${turnCount} TURN`,
+        'info'
+      );
       if (this.pc && typeof this.pc.setConfiguration === 'function') {
         try {
           this.pc.setConfiguration({
             iceServers: clean,
             iceTransportPolicy: 'all',
-            bundlePolicy: 'max-bundle',
             iceCandidatePoolSize: 4,
           });
         } catch {
@@ -739,6 +957,8 @@ export class PeerConnectionManager {
     try {
       if (this.pc) {
         this.pc.onicecandidate = null;
+        this.pc.onicecandidateerror = null;
+        this.pc.onicegatheringstatechange = null;
         this.pc.onconnectionstatechange = null;
         this.pc.oniceconnectionstatechange = null;
         this.pc.ondatachannel = null;

@@ -848,6 +848,9 @@ export const TransferProvider = ({ children }) => {
       setStage('connecting_tunnel');
       setStatus('IN_PROGRESS');
       setWatchdogAlert('');
+      if (!manager.isChannelOpen()) {
+        setPeerStatus('Waiting for peer connection to restore…');
+      }
 
       try {
         if (!manager.isChannelOpen()) {
@@ -1013,8 +1016,8 @@ export const TransferProvider = ({ children }) => {
         });
       }
 
-      const manager = ensurePeerManager(sessionId, amHost);
-      if (amHost && !manager.isChannelOpen()) {
+      const manager = ensurePeerManager(sessionId, isHostRef.current);
+      if (isHostRef.current && !manager.isChannelOpen() && !manager.makingOffer) {
         manager.initiateOffer().catch((err) => {
           appendLog(`Handshake offer error: ${err?.message || 'failed'}`, 'error');
         });
@@ -1067,12 +1070,21 @@ export const TransferProvider = ({ children }) => {
 
       const peerName = receiverUsername || receiver?.username || 'peer';
       setPeerUsername(peerName);
-      setPeerStatus(`@${peerName} accepted batch`);
+      setPeerStatus(
+        peerManagerRef.current?.isChannelOpen()
+          ? `@${peerName} accepted batch`
+          : 'Waiting for peer connection to restore…'
+      );
       setStatus('IN_PROGRESS');
       setStage('connecting_tunnel');
       setShowQrModal(false);
       setWatchdogAlert('');
-      appendLog(`@${peerName} accepted batch — preparing stream`, 'accent');
+      appendLog(
+        peerManagerRef.current?.isChannelOpen()
+          ? `@${peerName} accepted batch — starting stream`
+          : `@${peerName} accepted batch — waiting for peer connection to restore…`,
+        'accent'
+      );
 
       await runOutgoingStream(payload);
     };
@@ -1707,7 +1719,8 @@ export const TransferProvider = ({ children }) => {
         appendLog('Encrypted peer tunnel open — receiving packets', 'accent');
       } else {
         setStage('connecting_tunnel');
-        appendLog('You accepted batch — waiting for encrypted peer tunnel', 'accent');
+        setPeerStatus('Waiting for peer connection to restore…');
+        appendLog('You accepted batch — waiting for peer connection to restore…', 'accent');
         const pcState = manager.pc?.connectionState;
         if (!isHostRef.current && (!manager.dataChannel || manager.isConnectionBroken() || pcState === 'new' || pcState === 'disconnected')) {
           manager.requestRenegotiation({ iceRestart: pcState === 'disconnected' });
